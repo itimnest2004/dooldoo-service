@@ -10,14 +10,14 @@ import { openDatabase, resolveDatabaseUrl } from '../src/db-target.ts'
 import { createService } from '../src/server.ts'
 
 test('ตัวเลือกฐานข้อมูลใช้ URL ทดสอบเท่านั้นและปฏิเสธฐานเดียวกับ production', () => {
-  const production = 'postgresql://prod:dummy@db.project.supabase.co/postgres'
+  const production = 'postgresql://prod:prodpass@db.project.supabase.co/postgres'
   assert.throws(() => resolveDatabaseUrl('test', { DATABASE_URL: production }), /DATABASE_URL_TEST/)
   assert.throws(() => resolveDatabaseUrl('test', {
     DATABASE_URL: production,
-    DATABASE_URL_TEST: 'postgresql://staff.project:dummy@pooler.supabase.com/postgres',
+    DATABASE_URL_TEST: 'postgresql://staff.project:testpass@pooler.supabase.com/postgres',
   }), /ฐานทดสอบต้องแยก/)
   assert.throws(() => resolveDatabaseUrl('production', { DATABASE_URL: production, NODE_ENV: 'development' }), /ฐานจริง/)
-  const testUrl = 'postgresql://staff:dummy@localhost/dooldoo_test'
+  const testUrl = 'postgresql://staff:testpass@localhost/dooldoo_test'
   assert.equal(resolveDatabaseUrl('test', { DATABASE_URL: production, DATABASE_URL_TEST: testUrl }), testUrl)
 })
 

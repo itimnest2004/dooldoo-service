@@ -1,0 +1,4 @@
+# ค่าปลอม "dummy" ในเทสต์ guard ของ commit แรก (fa12c3c) แก้เป็น placeholder ที่ allowlist รู้จักแล้ว
+fa12c3c93fd85c05bba002b45f4750965aea1a35:test/service.test.ts:dooldoo-postgres-url-password:13
+fa12c3c93fd85c05bba002b45f4750965aea1a35:test/service.test.ts:dooldoo-postgres-url-password:17
+fa12c3c93fd85c05bba002b45f4750965aea1a35:test/service.test.ts:dooldoo-postgres-url-password:20
