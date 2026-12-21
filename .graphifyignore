@@ -1,0 +1,9 @@
+# Graphify: ขอบเขตคือ src/ ui/src/ test/ docs/ และเอกสารราก
+.env
+.env.*
+node_modules/
+dist/
+ui/dist/
+graphify-out/
+package-lock.json
+docs/screens/
