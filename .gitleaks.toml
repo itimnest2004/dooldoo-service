@@ -1,0 +1,84 @@
+# S-09 gitleaks config ของ Dooldoo
+# ใช้กฎมาตรฐานของ gitleaks ทั้งหมด แล้วเพิ่มกฎของโปรเจกต์ (IP เซิร์ฟเวอร์, ssh root, URL Postgres ที่มีรหัส, key ของ Supabase)
+# ข้อยกเว้นมีแค่ไฟล์ *.example และค่าปลอมที่เทสต์ใช้ ห้ามยกเว้น docs/ หรือไฟล์ทั้งโฟลเดอร์
+# ข้อมูลที่รู้อยู่แล้ว (S-01) อยู่ใน .gitleaksignore เป็น fingerprint ไม่มีค่าจริง
+
+title = "dooldoo gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "dooldoo-public-ipv4"
+description = "IPv4 สาธารณะ (เช่น IP เซิร์ฟเวอร์ prod) ห้ามอยู่ใน repo"
+regex = '''\b((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})\b'''
+secretGroup = 1
+keywords = ["."]
+[[rules.allowlists]]
+description = "loopback, private, link-local, ตัวอย่างใน RFC 5737 และ 0.0.0.0"
+regexTarget = "secret"
+regexes = [
+  '''^0\.0\.0\.0$''',
+  '''^127\.''',
+  '''^10\.''',
+  '''^192\.168\.''',
+  '''^172\.(1[6-9]|2\d|3[01])\.''',
+  '''^169\.254\.''',
+  '''^(192\.0\.2|198\.51\.100|203\.0\.113)\.''',
+  '''^255\.''',
+]
+[[rules.allowlists]]
+description = "lockfile และ graph มีเลขเวอร์ชันหน้าตาเหมือน IP"
+paths = ['''(^|/)package-lock\.json$''']
+[[rules.allowlists]]
+# เทสต์ TLS (S-06) สร้างใบรับรองทดสอบเองด้วย OID มาตรฐาน X.509 ซึ่งหน้าตาเหมือน IP แต่ไม่ใช่
+# 2.5.4.3 = commonName, 2.5.29.15/17/19 = keyUsage/subjectAltName/basicConstraints
+# ต้องตรงทั้งไฟล์และค่า (AND) และยกเว้นเฉพาะ 4 ค่านี้ เลข IP อื่นในไฟล์เดียวกัน รวมถึงค่าอื่นในช่วงเดียวกันยังถูกจับ
+# เทสต์ใช้ OID ตัวใหม่เมื่อไรให้เพิ่มที่นี่ทีละค่า (NM-1210-23 บีบจากทั้งช่วงตามข้อแนะนำ Sec)
+description = "OID ของ X.509 4 ค่าที่เทสต์ TLS ใช้ (commonName, keyUsage, subjectAltName, basicConstraints) เท่านั้น"
+condition = "AND"
+paths = ['''^test/guard/s-06-db-tls\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^2\.5\.(4\.3|29\.(15|17|19))$''']
+
+[[rules]]
+id = "dooldoo-ssh-root-login"
+description = "คำสั่ง ssh เข้า root ของเซิร์ฟเวอร์"
+regex = '''(?i)\bssh\s+(?:-\S+\s+)*(root@[A-Za-z0-9.\-]+)'''
+secretGroup = 1
+keywords = ["root@"]
+
+[[rules]]
+id = "dooldoo-postgres-url-password"
+description = "connection string Postgres ที่มีรหัสผ่านฝังอยู่"
+regex = '''postgres(?:ql)?://[^:\s/@'"`]+:([^@\s'"`]{3,})@'''
+secretGroup = 1
+keywords = ["postgres://", "postgresql://"]
+[[rules.allowlists]]
+description = "ค่าปลอมหรือ placeholder ที่เทสต์ guard และเอกสารใช้"
+regexTarget = "secret"
+regexes = [
+  '''^(prodpass|testpass|s3cret|password|pass|secret|offline|xxx+)$''',
+  '''^[<\[{$].*''',
+]
+
+[[rules]]
+id = "dooldoo-supabase-secret-key"
+description = "Supabase secret key (sb_secret_...)"
+regex = '''\b(sb_secret_[A-Za-z0-9_\-]{16,})'''
+secretGroup = 1
+keywords = ["sb_secret_"]
+
+[[rules]]
+id = "dooldoo-env-secret-assignment"
+description = "บรรทัดแบบ .env ที่กำหนดรหัสผ่าน/secret/token เป็นค่าจริง"
+regex = '''(?m)^\s*(?:export\s+)?[A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*\s*=\s*['"]?([^\s'"#]{6,})'''
+secretGroup = 1
+keywords = ["password", "secret", "token", "private_key"]
+
+[allowlist]
+description = "ไฟล์ตัวอย่าง (*.example) มีแต่ชื่อตัวแปรและ placeholder"
+paths = [
+  '''(^|/)\.env(\.[\w-]+)*\.example$''',
+  '''\.example$''',
+]
