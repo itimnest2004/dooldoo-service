@@ -1,0 +1,36 @@
+import { database } from './db.ts'
+import { openDatabase, type Target } from './db-target.ts'
+import { createService } from './server.ts'
+
+const target = process.argv[2] as Target
+
+try {
+  const port = Number(process.env.PORT || 3100)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('พอร์ตไม่ถูกต้อง')
+  const origin = process.env.SERVICE_ORIGIN || (target === 'test' ? `http://127.0.0.1:${port}` : '')
+  let parsed: URL
+  try {
+    parsed = new URL(origin)
+  } catch {
+    throw new Error('กรุณาตั้ง SERVICE_ORIGIN เป็น origin ของคอนโซล')
+  }
+  if (parsed.origin !== origin || !['http:', 'https:'].includes(parsed.protocol) || (target === 'production' && parsed.protocol !== 'https:')) {
+    throw new Error('SERVICE_ORIGIN ต้องเป็น origin ของคอนโซล ใช้ HTTPS บนเซิร์ฟเวอร์จริง')
+  }
+  const setupToken = process.env.SERVICE_SETUP_TOKEN || undefined
+  if (setupToken && setupToken.length < 32) throw new Error('SERVICE_SETUP_TOKEN ต้องมีอย่างน้อย 32 ตัวอักษร')
+  const pool = await openDatabase(target)
+  const server = createService(database(pool), { origin, setupToken })
+  server.on('error', () => {
+    console.error('เปิดคอนโซลไม่ได้ ตรวจสอบพอร์ตของบริการ')
+    process.exitCode = 1
+    void pool.end()
+  })
+  server.listen(port, '127.0.0.1', () => console.log(`เปิดคอนโซลแล้ว (พอร์ต ${port})`))
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(signal, () => server.close(() => void pool.end()))
+  }
+} catch (err) {
+  console.error('เปิดคอนโซลไม่สำเร็จ', err instanceof Error && !('code' in err) ? err.message : '')
+  process.exitCode = 1
+}

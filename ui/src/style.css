@@ -1,0 +1,76 @@
+:root {
+  font: 15px/1.55 "Leelawadee UI", "Noto Sans Thai", system-ui, sans-serif;
+  color: #172b37;
+  background: #f4f7fa;
+  --line: #dbe4eb;
+  --primary: #126b65;
+  --muted: #526775;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+h1, h2, h3, p { margin: 0 0 .75rem; }
+h1 { font-size: 1.65rem; }
+h2 { font-size: 1.22rem; }
+h3 { font-size: 1rem; }
+button, input, textarea { font: inherit; }
+button {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: white;
+  color: inherit;
+  padding: .46rem .8rem;
+  cursor: pointer;
+}
+button:hover { border-color: var(--primary); }
+button:disabled { opacity: .55; cursor: wait; }
+button.primary { color: white; background: var(--primary); border-color: var(--primary); }
+button.primary:hover { background: #0b544e; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+header { background: #fff; border-bottom: 1px solid var(--line); }
+.header-inner, .workspace { max-width: 1136px; margin: auto; padding: 1rem 1.5rem; }
+.header-inner, .section-heading, .account, .actions { display: flex; align-items: center; gap: .85rem; }
+.header-inner, .section-heading { justify-content: space-between; }
+.brand { color: #143441; font-size: 1.23rem; font-weight: 750; }
+.brand span { color: var(--primary); }
+.workspace { padding-top: 1.6rem; }
+.tabs { display: flex; gap: .5rem; border-bottom: 1px solid var(--line); margin: 1rem 0; }
+.tabs button { border: 0; border-radius: 6px 6px 0 0; background: transparent; border-bottom: 2px solid transparent; }
+.tabs button[aria-current] { border-bottom-color: var(--primary); color: var(--primary); background: #e9f4f0; font-weight: 700; }
+.panel { border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 1.25rem; min-width: 0; }
+.gate { max-width: 440px; margin: 10vh auto; padding: 1rem; }
+.gate .panel { padding: 1.65rem; }
+.gate h1 { margin-top: .75rem; }
+.columns { display: grid; grid-template-columns: minmax(235px, 1fr) minmax(0, 2.4fr); align-items: start; gap: 1rem; }
+label { display: grid; gap: .35rem; font-weight: 600; }
+input, textarea { width: 100%; padding: .55rem .65rem; border: 1px solid var(--line); border-radius: 6px; color: inherit; background: white; }
+textarea { resize: vertical; }
+form { display: grid; gap: .8rem; }
+form > button { justify-self: start; }
+.gate form > button { justify-self: stretch; }
+ul { margin: 0; padding: 0; list-style: none; }
+.company-list ul { margin-top: .75rem; max-height: 55vh; overflow-y: auto; }
+.company-list li + li { margin-top: .3rem; }
+.company-list button { width: 100%; text-align: left; display: grid; border-color: transparent; }
+.company-list button:hover, .company-list button[aria-pressed="true"] { background: #e9f4f0; border-color: #c6e3dd; }
+.company-list button span, .muted { color: var(--muted); font-size: .9rem; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
+thead { background: #f4f7fa; }
+th, td { padding: .7rem; border-bottom: 1px solid var(--line); }
+.pill { display: inline-block; border-radius: 99px; padding: .2rem .6rem; background: #eef2f6; color: #435464; font-size: .87rem; }
+.allowed, .success { background: #e3f4eb; color: #14613e; }
+.history { margin-top: 1rem; }
+.history li, .queue li { padding: .75rem 0; border-top: 1px solid var(--line); }
+.queue li { display: flex; justify-content: space-between; align-items: start; gap: .85rem; }
+.note { overflow-wrap: anywhere; white-space: pre-wrap; }
+.error, .success { padding: .65rem .8rem; border-radius: 6px; margin-top: .7rem; }
+.error { color: #8b201f; background: #fceceb; }
+dialog { border: 1px solid var(--line); border-radius: 10px; max-width: min(440px, calc(100% - 2rem)); width: 100%; padding: 1.3rem; color: inherit; }
+dialog::backdrop { background: #152c4266; }
+dialog .actions { justify-content: end; }
+@media (max-width: 700px) {
+  .columns { grid-template-columns: minmax(0, 1fr); }
+  .header-inner, .workspace { padding-inline: .85rem; }
+  .company-list ul { max-height: 12rem; }
+  .queue li { flex-wrap: wrap; }
+}
