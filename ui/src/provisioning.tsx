@@ -155,6 +155,8 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const searchSeq = useRef(0)
+  // ร่างที่ผู้ใช้เลือกล่าสุด ใช้ทิ้งผลโหลดของร่างก่อนหน้าที่กลับมาช้า (RBAC-203d)
+  const openingDraft = useRef('')
   const dialogOpen = useRef(false)
   dialogOpen.current = !!dialog
 
@@ -206,12 +208,14 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
   }
 
   async function openDraft(id: string) {
+    openingDraft.current = id
     setDraftId(id)
     setDraftTimeline(undefined)
     try {
       const result = await api<{ draft: Draft, timeline: TimelineEntry[] }>(`/provision/drafts/${id}`)
-      setDraftTimeline(result.timeline)
       setDrafts((rows) => rows?.map((row) => row.id === id ? result.draft : row))
+      // ไทม์ไลน์ต้องเป็นของร่างที่แสดงอยู่เท่านั้น
+      if (openingDraft.current === id) setDraftTimeline(result.timeline)
     } catch (err) {
       fail(err)
     }
@@ -254,6 +258,9 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
     if (!draft) return
     setDialog(undefined)
     setStatus('สร้างร่างคำขอแล้ว ส่งรายละเอียดให้ผู้อนุมัติใน Core ตรวจและอนุมัติ')
+    // ตั้งร่างใหม่ก่อนเปลี่ยนมุมมอง: effect ของ view จะโหลดรายการด้วย draftId นี้ ไม่ย้อนไปเปิดร่างเดิม (RBAC-203d)
+    openingDraft.current = draft.id
+    setDraftId(draft.id)
     setDrafts(undefined)
     setView('drafts')
     await loadDrafts(draft.id)
