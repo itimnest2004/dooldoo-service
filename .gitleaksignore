@@ -2,3 +2,11 @@
 fa12c3c93fd85c05bba002b45f4750965aea1a35:test/service.test.ts:dooldoo-postgres-url-password:13
 fa12c3c93fd85c05bba002b45f4750965aea1a35:test/service.test.ts:dooldoo-postgres-url-password:17
 fa12c3c93fd85c05bba002b45f4750965aea1a35:test/service.test.ts:dooldoo-postgres-url-password:20
+# OID ของใบรับรองในตัวสร้างใบรับรองเทสต์ ไม่ใช่ IP เซิร์ฟเวอร์ — gitleaks จับเป็น dooldoo-public-ipv4
+6afaecbdbc9d885aaa83392aeafd8442e8351a43:test/helpers/certs.ts:dooldoo-public-ipv4:31
+6afaecbdbc9d885aaa83392aeafd8442e8351a43:test/helpers/certs.ts:dooldoo-public-ipv4:43
+6afaecbdbc9d885aaa83392aeafd8442e8351a43:test/helpers/certs.ts:dooldoo-public-ipv4:44
+6afaecbdbc9d885aaa83392aeafd8442e8351a43:test/helpers/certs.ts:dooldoo-public-ipv4:46
+6afaecbdbc9d885aaa83392aeafd8442e8351a43:test/helpers/certs.ts:dooldoo-public-ipv4:47
+6afaecbdbc9d885aaa83392aeafd8442e8351a43:test/helpers/certs.ts:dooldoo-public-ipv4:69
+6afaecbdbc9d885aaa83392aeafd8442e8351a43:test/helpers/certs.ts:dooldoo-public-ipv4:70
