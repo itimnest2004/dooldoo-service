@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Alert, ApiError, Chip, EmptyState, Icon, Skeleton, api, formValues, icons } from './common.tsx'
 import { moduleCodes, modules, type ModuleCode } from '../../src/modules.ts'
+import { MemberPicker, memberName, shortId, type Member } from './members.tsx'
 
 const timestamp = new Intl.DateTimeFormat('th-TH', { dateStyle: 'medium', timeStyle: 'short' })
 const shortLabels: Record<ModuleCode, string> = { hr: 'HR', payroll: 'เงินเดือน', transportation: 'ขนส่ง' }
@@ -22,6 +23,8 @@ type TenantDetail = {
 }
 // RBAC-204 ข้อมูลที่เครื่องมืออนุมัติของ Core (scripts/provision-approval.ts) ใช้คำนวณ digest ให้ตรงกับที่คอนโซลส่ง
 type Handoff = { idempotencyKey: string, requesterStaffId: string, tenantId: string | null, body: Record<string, unknown> }
+// RBAC-404 ผู้ใช้เป้าหมาย (ชื่อ ณ ตอนสร้างร่าง) และร่างก่อน/หลังเมื่อเปลี่ยนเป้าหมาย
+type DraftLinks = { target: { userId: string, displayName: string | null } | null, supersedes: string | null, supersededBy: string | null }
 type TimelineEntry = {
   id: number, action: string, outcome: string | null, http_status: number | null, core_request_id: string | null, attempt_id: string | null,
   staff_name: string, created_at: string, draft_id?: string, tenant_label?: string, operation?: Operation, detail?: Record<string, unknown>,
@@ -32,6 +35,7 @@ type Dialog =
   | { kind: 'super', action: 'assign' | 'revoke', detail: TenantDetail }
   | { kind: 'submit', draft: Draft }
   | { kind: 'cancel', draft: Draft }
+  | { kind: 'retarget', draft: Draft, target: DraftLinks['target'] }
 
 const statusInfo: Record<DraftStatus, { label: string, tone: 'allowed' | 'pending' | 'denied' | 'bad' }> = {
   drafted: { label: 'ร่าง · รออนุมัติที่ Core', tone: 'pending' },
@@ -47,7 +51,7 @@ const statusInfo: Record<DraftStatus, { label: string, tone: 'allowed' | 'pendin
 const operationLabel: Record<Operation, string> = { create_tenant: 'สร้างบริษัท + Super User คนแรก', assign_super_user: 'แต่งตั้ง Super User', revoke_super_user: 'ถอน Super User' }
 const actionLabel: Record<string, string> = {
   draft_created: 'เตรียมร่างคำขอ', submit: 'ส่งไป Core', retry: 'ลองส่งซ้ำด้วยคีย์เดิม', result: 'ผลจาก Core', executed: 'Core ดำเนินการแล้ว',
-  approval_checked: 'ตรวจสถานะอนุมัติ', cancelled: 'ยกเลิกร่าง', expired: 'ร่างหมดอายุ',
+  approval_checked: 'ตรวจสถานะอนุมัติ', cancelled: 'ยกเลิกร่าง', expired: 'ร่างหมดอายุ', superseded: 'เปลี่ยนผู้ใช้เป้าหมาย (ยกเลิกร่างนี้ สร้างร่างใหม่)',
 }
 const steps: DraftStatus[][] = [['drafted'], ['approved', 'submitting', 'unconfirmed'], ['executed']]
 
@@ -100,10 +104,13 @@ function CopyButton({ text, label }: { text: string, label: string }) {
   }}><Icon name={done ? 'check' : 'copy'} size={16} />{done ? 'คัดลอกแล้ว' : label}</button>
 }
 
-function Handoff({ draft, handoff }: { draft: Draft, handoff?: Handoff | null }) {
+function Handoff({ draft, handoff: given, target }: { draft: Draft, handoff?: Handoff | null, target?: DraftLinks['target'] }) {
+  // RBAC-404 ข้อมูลผู้อนุมัติต้องเป็นของร่างที่แสดงอยู่เท่านั้น (คีย์ต้องตรง) กันสลับร่างเร็ว ๆ แล้วได้ body ของร่างอื่น
+  const handoff = given && given.idempotencyKey === draft.idempotencyKey ? given : undefined
   const lines = [
     `คำขอ: ${operationLabel[draft.operation]}`,
     `บริษัท: ${draft.tenantLabel}`,
+    ...(target && draft.operation !== 'create_tenant' ? [`ผู้ใช้เป้าหมาย: ${target.displayName ?? '(ไม่มีชื่อ)'} #${shortId(target.userId)} (${target.userId})`] : []),
     ...summaryEntries(draft).map(([name, value]) => `${name}: ${value}`),
     `Approval ID: ${draft.approvalId}`,
     `Confirmation ref: ${draft.confirmationRef}`,
@@ -166,6 +173,7 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
   const [draftId, setDraftId] = useState('')
   const [draftTimeline, setDraftTimeline] = useState<TimelineEntry[]>()
   const [handoff, setHandoff] = useState<Handoff | null>()
+  const [links, setLinks] = useState<DraftLinks>()
   const [audit, setAudit] = useState<TimelineEntry[]>()
   const [dialog, setDialog] = useState<Dialog>()
   const [error, setError] = useState('')
@@ -231,13 +239,15 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
     setDraftId(id)
     setDraftTimeline(undefined)
     setHandoff(undefined)
+    setLinks(undefined)
     try {
-      const result = await api<{ draft: Draft, timeline: TimelineEntry[], handoff: Handoff | null }>(`/provision/drafts/${id}`)
+      const result = await api<{ draft: Draft, timeline: TimelineEntry[], handoff: Handoff | null } & DraftLinks>(`/provision/drafts/${id}`)
       setDrafts((rows) => rows?.map((row) => row.id === id ? result.draft : row))
       // ไทม์ไลน์และข้อมูลผู้อนุมัติต้องเป็นของร่างที่แสดงอยู่เท่านั้น
       if (openingDraft.current === id) {
         setDraftTimeline(result.timeline)
         setHandoff(result.handoff)
+        setLinks({ target: result.target, supersedes: result.supersedes, supersededBy: result.supersededBy })
       }
     } catch (err) {
       fail(err)
@@ -318,6 +328,18 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
     setDialog(undefined)
     setStatus('ยกเลิกร่างแล้ว หากผู้อนุมัติอนุมัติไปแล้ว ให้ขอเพิกถอนที่ Core')
     await refreshAfter(draft.id)
+  }
+
+  // RBAC-404 เปลี่ยนผู้ใช้เป้าหมาย: ร่างเดิมถูกยกเลิก ได้ร่างใหม่ที่ต้องขออนุมัติใหม่ (การอนุมัติเดิมใช้ไม่ได้)
+  async function retargetDraft(draft: Draft, body: Record<string, unknown>) {
+    const result = await post<{ draft: Draft, superseded: Draft }>(`/provision/drafts/${draft.id}/retarget`, body)
+    if (!result) return
+    setDialog(undefined)
+    setStatus('เปลี่ยนผู้ใช้เป้าหมายแล้ว ร่างเดิมถูกยกเลิก ร่างใหม่มี Approval ID และ Idempotency-Key ใหม่ ต้องส่งให้ผู้อนุมัติอนุมัติใหม่ที่ Core และแจ้งเพิกถอนการอนุมัติเดิม (ถ้ามี)')
+    openingDraft.current = result.draft.id
+    setDraftId(result.draft.id)
+    await loadDrafts(result.draft.id)
+    if (selected) void loadDetail(selected)
   }
 
   const nav: { id: View, label: string }[] = [
@@ -423,11 +445,16 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
         <div className="detail-head"><div><h2>{operationLabel[draft.operation]}</h2><p className="code">{draft.tenantLabel}</p></div><StatusChip status={draft.status} /></div>
         <Stepper status={draft.status} />
         {draft.lastErrorMessage && ['drafted', 'unconfirmed', 'failed'].includes(draft.status) && <Alert tone="error">{draft.lastErrorMessage}{draft.lastErrorCode ? ` (${draft.lastErrorCode})` : ''}</Alert>}
+        {links?.supersededBy && <div className="callout warn"><Icon name="alert" /><span>ร่างนี้ถูกยกเลิกเพราะเปลี่ยนผู้ใช้เป้าหมาย การอนุมัติของร่างนี้ใช้กับเป้าหมายใหม่ไม่ได้{' '}
+          <button type="button" className="btn ghost" onClick={() => void openDraft(links.supersededBy!)}>เปิดร่างใหม่ #{shortId(links.supersededBy)}</button></span></div>}
+        {links?.supersedes && ['drafted', 'approved'].includes(draft.status) && <div className="callout"><Icon name="info" /><span>ร่างนี้สร้างแทนร่าง #{shortId(links.supersedes)} หลังเปลี่ยนผู้ใช้เป้าหมาย ต้องได้รับอนุมัติใหม่ที่ Core</span></div>}
         {draft.status === 'unconfirmed' && <div className="callout warn"><Icon name="alert" /><span>ผลจาก Core ยังไม่ชัดเจน (อาจ commit แล้ว) ให้ลองส่งซ้ำด้วยคีย์เดิม Core จะคืนผลเดิมโดยไม่ทำซ้ำ</span></div>}
         {draft.status === 'executed' && draft.result && <div className="callout ok"><Icon name="check" /><span>
           Core ดำเนินการแล้ว{typeof draft.result.tenantCode === 'string' ? ` · รหัสบริษัท ${draft.result.tenantCode}` : ''}{typeof draft.result.rbacRevision === 'number' ? ` · revision ${draft.result.rbacRevision}` : ''}</span></div>}
         <Facts items={[
           ['ผู้ขอ', draft.requestedByName],
+          ...(draft.operation !== 'create_tenant' && links?.target && links.target.userId === draft.summary.userId ? [['ผู้ใช้เป้าหมาย',
+            <span><b>{links.target.displayName ?? 'ไม่มีชื่อที่แสดง'}</b> <span className="code">#{shortId(links.target.userId)}</span></span>] as [string, ReactNode]] : []),
           ['เหตุผล', <span className="note">{draft.reason}</span>],
           ...summaryEntries(draft).map(([name, value]): [string, ReactNode] => [name, <span className="code">{value}</span>]),
           ['Approval ID', <span className="code">{draft.approvalId}</span>],
@@ -437,10 +464,12 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
           ['Core requestId', <span className="code">{draft.coreRequestId ?? '—'}</span>],
           ['หมดอายุอนุมัติ', when(draft.expiresAt)],
         ]} />
-        {['drafted', 'approved'].includes(draft.status) && <Handoff draft={draft} handoff={handoff} />}
+        {['drafted', 'approved'].includes(draft.status) && <Handoff draft={draft} handoff={handoff} target={links?.target} />}
         <div className="actions wrap">
           {['drafted', 'approved'].includes(draft.status) && <button className="btn" disabled={busy || disabled} onClick={() => void check(draft)}><Icon name="refresh" size={16} />ตรวจสถานะอนุมัติที่ Core</button>}
           {['drafted', 'approved', 'unconfirmed'].includes(draft.status) && <button className="btn primary" disabled={busy || disabled} onClick={() => { setDialogError(''); setDialog({ kind: 'submit', draft }) }}><Icon name="send" size={16} />{draft.status === 'unconfirmed' ? 'ลองส่งซ้ำ (คีย์เดิม)' : 'ส่งไป Core'}</button>}
+          {['drafted', 'approved'].includes(draft.status) && !draft.maybeSent && draft.operation !== 'create_tenant' && draft.tenantId && <button className="btn" disabled={busy || disabled || !links}
+            onClick={() => { setDialogError(''); setDialog({ kind: 'retarget', draft, target: links?.target ?? null }) }}><Icon name="user" size={16} />เปลี่ยนผู้ใช้เป้าหมาย</button>}
           {['drafted', 'approved'].includes(draft.status) && !draft.maybeSent && <button className="btn danger-outline" disabled={busy} onClick={() => { setDialogError(''); setDialog({ kind: 'cancel', draft }) }}>ยกเลิกร่าง</button>}
         </div>
         <h3 className="section-title">ไทม์ไลน์ของคำขอนี้</h3>
@@ -453,8 +482,10 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
       {audit ? <Timeline rows={audit} showDraft /> : <Skeleton rows={5} />}
     </section>}
 
-    {dialog && <ProvisionDialog dialog={dialog} busy={busy} error={dialogError} onClose={() => { setDialog(undefined); setDialogError('') }}
-      onCreate={(body) => void createDraft(body)} onSubmit={(d, body) => void submitDraft(d, body)} onCancel={(d, body) => void cancelDraft(d, body)} />}
+    {dialog && <ProvisionDialog key={dialog.kind === 'super' ? dialog.detail.tenant.tenantId : dialog.kind === 'create' ? 'create' : dialog.draft.id}
+      dialog={dialog} busy={busy} error={dialogError} onClose={() => { setDialog(undefined); setDialogError('') }} onSessionEnd={onSessionEnd}
+      onCreate={(body) => void createDraft(body)} onSubmit={(d, body) => void submitDraft(d, body)} onCancel={(d, body) => void cancelDraft(d, body)}
+      onRetarget={(d, body) => void retargetDraft(d, body)} />}
   </section>
 }
 
@@ -465,26 +496,35 @@ function Reason({ label = 'เหตุผล', hint }: { label?: string, hint: 
     <span className="hint split-hint"><span>{hint}</span><span>{length}/500</span></span></label>
 }
 
-function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onCancel }: {
-  dialog: Dialog, busy: boolean, error: string, onClose: () => void,
+function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onCancel, onRetarget, onSessionEnd }: {
+  dialog: Dialog, busy: boolean, error: string, onClose: () => void, onSessionEnd: () => void,
   onCreate: (body: Record<string, unknown>) => void, onSubmit: (draft: Draft, body: Record<string, unknown>) => void, onCancel: (draft: Draft, body: Record<string, unknown>) => void,
+  onRetarget: (draft: Draft, body: Record<string, unknown>) => void,
 }) {
+  // RBAC-404 ผู้ใช้ที่เลือกจากรายชื่อสมาชิก (ไม่พิมพ์ UUID) ตัวที่แสดงในกล่อง "ผู้ที่เลือก" คือตัวที่ส่งจริง
+  const [target, setTarget] = useState<Member>()
   const danger = dialog.kind === 'cancel' || (dialog.kind === 'super' && dialog.action === 'revoke')
   const title = dialog.kind === 'create' ? 'สร้างร่าง: บริษัทใหม่ + Super User คนแรก'
     : dialog.kind === 'super' ? (dialog.action === 'assign' ? 'สร้างร่าง: แต่งตั้ง Super User' : 'สร้างร่าง: ถอน Super User')
-      : dialog.kind === 'submit' ? (dialog.draft.status === 'unconfirmed' ? 'ลองส่งซ้ำไป Core' : 'ส่งไป Core') : 'ยกเลิกร่างคำขอ'
+      : dialog.kind === 'retarget' ? 'เปลี่ยนผู้ใช้เป้าหมาย (ต้องอนุมัติใหม่)'
+        : dialog.kind === 'submit' ? (dialog.draft.status === 'unconfirmed' ? 'ลองส่งซ้ำไป Core' : 'ส่งไป Core') : 'ยกเลิกร่างคำขอ'
   const context = dialog.kind === 'create' ? 'บริษัทใหม่' : dialog.kind === 'super' ? dialog.detail.tenant.companyName : dialog.draft.tenantLabel
-  const action = dialog.kind === 'submit' ? 'ส่งไป Core' : dialog.kind === 'cancel' ? 'ยกเลิกร่าง' : 'สร้างร่างคำขอ'
+  const action = dialog.kind === 'submit' ? 'ส่งไป Core' : dialog.kind === 'cancel' ? 'ยกเลิกร่าง' : dialog.kind === 'retarget' ? 'ยกเลิกร่างนี้และสร้างร่างใหม่' : 'สร้างร่างคำขอ'
   const icon: keyof typeof icons = danger ? 'alert' : dialog.kind === 'submit' ? 'send' : 'check'
+  const picking = dialog.kind === 'super' || dialog.kind === 'retarget'
 
   function submit(event: FormEvent<HTMLFormElement>) {
     const values = formValues(event)
     if (dialog.kind === 'create') onCreate({ operation: 'create_tenant', ...values })
     else if (dialog.kind === 'super') {
+      if (!target) return
       onCreate({
         operation: dialog.action === 'assign' ? 'assign_super_user' : 'revoke_super_user', tenantId: dialog.detail.tenant.tenantId,
-        expectedRbacRevision: dialog.detail.rbacRevision, ...values,
+        expectedRbacRevision: dialog.detail.rbacRevision, userId: target.userId, confirmationRef: values.confirmationRef, reason: values.reason,
       })
+    } else if (dialog.kind === 'retarget') {
+      if (!target) return
+      onRetarget(dialog.draft, { userId: target.userId, confirmationRef: values.confirmationRef, reason: values.reason })
     } else if (dialog.kind === 'submit') onSubmit(dialog.draft, { confirm: true, reason: values.reason })
     else onCancel(dialog.draft, { reason: values.reason })
   }
@@ -506,19 +546,31 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
           <label>เลขประจำตัวผู้เสียภาษี<input name="taxId" inputMode="numeric" pattern="\d{13}" maxLength={13} title="ตัวเลข 13 หลัก" /><span className="hint">ไม่บังคับ · 13 หลัก</span></label>
           <label>อัตรา VAT (%)<input name="vatRate" required defaultValue="7" inputMode="decimal" pattern="\d{1,3}(\.\d{1,2})?" title="0–100 ทศนิยมไม่เกินสองตำแหน่ง" /></label>
         </div>
-        <label><span>บัญชี Core ของ Super User คนแรก <span className="req">(จำเป็น)</span></span><input name="initialSuperUserId" required pattern={uuidPattern} placeholder="UUID ของบัญชี Core ที่ยืนยันแล้ว" title="UUID" /></label>
+        <label><span>บัญชี Core ของ Super User คนแรก <span className="req">(จำเป็น)</span></span><input name="initialSuperUserId" required pattern={uuidPattern} placeholder="UUID ของบัญชี Core ที่ยืนยันแล้ว" title="UUID" />
+          <span className="hint">บริษัทใหม่ยังไม่มีรายชื่อสมาชิกให้เลือก และคอนโซลค้นบัญชีลูกค้าทั้งแพลตฟอร์มไม่ได้ ใช้รหัสบัญชีที่เจ้าของบริษัทยืนยันมาเป็นลายลักษณ์อักษร (วิธีผูกด้วยรหัสอ้างอิงรออนุมัติ RBAC-404.3)</span></label>
       </>}
 
       {dialog.kind === 'super' && <>
         {dialog.action === 'assign' && dialog.detail.rbacMode === 'legacy' && <div className="callout warn"><Icon name="alert" /><span>บริษัทนี้ยังอยู่ในโหมด legacy การแต่งตั้งครั้งแรกคือ <b>cutover</b> ต้องผ่าน shadow diff และเจ้าของบริษัทรับรองก่อน Core จะปฏิเสธถ้ายังไม่พร้อม</span></div>}
         {dialog.action === 'revoke' && <div className="callout warn"><Icon name="alert" /><span>ถอนแล้วต้องเหลือ Super User ที่ใช้งานได้อย่างน้อยหนึ่งคน สมาชิกและบทบาทอื่นของผู้ใช้ยังคงอยู่</span></div>}
         <Facts items={[['โหมด RBAC', <ModeChip mode={dialog.detail.rbacMode} />], ['revision ที่คาดไว้', <span className="code">{dialog.detail.rbacRevision}</span>]]} />
-        <label><span>บัญชี Core ของผู้ใช้ <span className="req">(จำเป็น)</span></span><input name="userId" required pattern={uuidPattern} placeholder="UUID ของผู้ใช้ในบริษัทนี้" title="UUID" /></label>
+        <MemberPicker tenantId={dialog.detail.tenant.tenantId} companyName={dialog.detail.tenant.companyName}
+          operation={dialog.action === 'assign' ? 'assign_super_user' : 'revoke_super_user'} value={target} onChange={setTarget} onSessionEnd={onSessionEnd} />
       </>}
 
-      {(dialog.kind === 'create' || dialog.kind === 'super') && <>
+      {dialog.kind === 'retarget' && <>
+        <div className="callout warn"><Icon name="alert" /><span>การอนุมัติผูกกับผู้ใช้เป้าหมายเดิม จึง<b>ใช้กับคนใหม่ไม่ได้</b> ระบบจะยกเลิกร่างนี้และสร้างร่างใหม่ (Approval ID และ Idempotency-Key ใหม่) ต้องส่งให้ผู้อนุมัติอนุมัติใหม่ที่ Core และแจ้งเพิกถอนการอนุมัติเดิม (ถ้ามี)</span></div>
+        <Facts items={[
+          ['รายการ', operationLabel[dialog.draft.operation]],
+          ['เป้าหมายเดิม', dialog.target ? <span>{dialog.target.displayName ?? 'ไม่มีชื่อที่แสดง'} <span className="code">#{shortId(dialog.target.userId)}</span></span> : <span className="code">{String(dialog.draft.summary.userId)}</span>],
+        ]} />
+        <MemberPicker tenantId={dialog.draft.tenantId!} companyName={dialog.draft.tenantLabel} operation={dialog.draft.operation as 'assign_super_user' | 'revoke_super_user'}
+          current={String(dialog.draft.summary.userId)} value={target} onChange={setTarget} onSessionEnd={onSessionEnd} />
+      </>}
+
+      {(dialog.kind === 'create' || picking) && <>
         <label><span>รหัสอ้างอิงหลักฐานยืนยัน <span className="req">(จำเป็น)</span></span><input name="confirmationRef" required pattern={uuidPattern} placeholder="UUID จากทะเบียนอนุมัติของ Core" title="UUID" />
-          <span className="hint">อ้างหลักฐานจากเจ้าของบริษัทลูกค้า ไม่ใส่ข้อมูลอ่อนไหวในช่องเหตุผล</span></label>
+          <span className="hint">{dialog.kind === 'retarget' ? 'หลักฐานต้องระบุผู้ใช้คนใหม่ ห้ามใช้รหัสของร่างเดิม' : 'อ้างหลักฐานจากเจ้าของบริษัทลูกค้า ไม่ใส่ข้อมูลอ่อนไหวในช่องเหตุผล'}</span></label>
         <Reason hint="เหตุผลทางธุรกิจ (ไม่ใส่ข้อมูลอ่อนไหว ใช้รหัสอ้างอิงแทน)" />
         <p className="hint">ขั้นนี้สร้างเพียงร่างและยังไม่ส่งอะไรไป Core ระบบสร้าง Approval ID และ Idempotency-Key ใหม่ให้ แล้วคุณส่งรายละเอียดให้ผู้อนุมัติ</p>
       </>}
@@ -538,7 +590,7 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
       {error && <Alert tone="error">{error}</Alert>}
       <div className="actions end">
         <button type="button" className="btn" disabled={busy} onClick={onClose}>ปิด</button>
-        <button className={danger ? 'btn danger' : 'btn primary'} disabled={busy}>{busy ? 'กำลังดำเนินการ…' : action}</button>
+        <button className={danger ? 'btn danger' : 'btn primary'} disabled={busy || (picking && !target)} title={picking && !target ? 'เลือกผู้ใช้จากรายชื่อก่อน' : undefined}>{busy ? 'กำลังดำเนินการ…' : action}</button>
       </div>
     </form>
   </dialog>
