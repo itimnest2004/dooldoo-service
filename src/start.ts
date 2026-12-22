@@ -1,5 +1,6 @@
 import { database } from './db.ts'
 import { openDatabase, type Target } from './db-target.ts'
+import { coreFromEnv } from './core-client.ts'
 import { createService } from './server.ts'
 
 const target = process.argv[2] as Target
@@ -20,7 +21,9 @@ try {
   const setupToken = process.env.SERVICE_SETUP_TOKEN || undefined
   if (setupToken && setupToken.length < 32) throw new Error('SERVICE_SETUP_TOKEN ต้องมีอย่างน้อย 32 ตัวอักษร')
   const pool = await openDatabase(target)
-  const server = createService(database(pool), { origin, setupToken })
+  const core = coreFromEnv()
+  if (!core.client) console.warn('ยังไม่ได้เชื่อมต่อ Core: ปิดส่วนจัดการบริษัทและ Super User')
+  const server = createService(database(pool), { origin, setupToken, core })
   server.on('error', () => {
     console.error('เปิดคอนโซลไม่ได้ ตรวจสอบพอร์ตของบริการ')
     process.exitCode = 1

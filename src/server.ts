@@ -2,13 +2,15 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises'
 import {
   addStaff, audit, createSession, credentials, equalSecret, getSession, hashPassword,
-  loginLimiter, readSessionToken, sessionCookie, verifyPassword, type Staff,
+  loginLimiter, rawSessionToken, readSessionToken, sessionCookie, verifyPassword, type Staff,
 } from './auth.ts'
 import type { Database } from './db.ts'
 import { changeEntitlement, dashboard, decideRequest, history } from './entitlements.ts'
 import { HttpError, uuid } from './input.ts'
+import { coreEnvNames } from './core-client.ts'
+import { provisionGet, provisionPost, type CoreLink } from './provisioning.ts'
 
-type Options = { origin: string, setupToken?: string }
+type Options = { origin: string, setupToken?: string, core?: CoreLink }
 const dist = new URL('../ui/dist/', import.meta.url)
 
 function send(res: ServerResponse, body: unknown, status = 200) {
@@ -60,7 +62,7 @@ async function staticFile(req: IncomingMessage, res: ServerResponse, path: strin
   res.end(req.method === 'HEAD' ? undefined : data)
 }
 
-export function createService(db: Database, { origin, setupToken }: Options) {
+export function createService(db: Database, { origin, setupToken, core = { missing: Object.values(coreEnvNames) } }: Options) {
   const secure = origin.startsWith('https://')
   const limitLogin = loginLimiter()
 
@@ -73,7 +75,8 @@ export function createService(db: Database, { origin, setupToken }: Options) {
     if (secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000')
 
     try {
-      const path = new URL(req.url ?? '/', origin).pathname
+      const url = new URL(req.url ?? '/', origin)
+      const path = url.pathname
       if (!path.startsWith('/api/')) return await staticFile(req, res, path)
       const token = readSessionToken(req.headers.cookie)
       if (req.method === 'GET') {
@@ -86,6 +89,11 @@ export function createService(db: Database, { origin, setupToken }: Options) {
         const staff = await getSession(db, token)
         if (!staff) throw new HttpError('กรุณาเข้าสู่ระบบ', 401)
         if (path === '/api/dashboard') return send(res, await dashboard(db))
+        if (path.startsWith('/api/provision/')) {
+          const found = await provisionGet({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, url.searchParams)
+          if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+          return send(res, found)
+        }
         const company = /^\/api\/companies\/([^/]+)\/history$/.exec(path)
         if (company) return send(res, await history(db, company[1]))
         if (path === '/api/staff') {
@@ -135,6 +143,17 @@ export function createService(db: Database, { origin, setupToken }: Options) {
         })
         res.setHeader('Set-Cookie', sessionCookie(result.token, secure))
         return send(res, { staff: publicStaff(result.staff), csrf: result.csrf })
+      }
+
+      if (path.startsWith('/api/provision/')) {
+        // ไม่ถือ transaction ระหว่างรอ Core: ตรวจ session สดและ CSRF ก่อน แล้วให้ provisioning จัดการ transaction เอง
+        const staff = await getSession(db, token)
+        if (!staff) throw new HttpError('กรุณาเข้าสู่ระบบ', 401)
+        const csrf = req.headers['x-csrf-token']
+        if (typeof csrf !== 'string' || !equalSecret(csrf, staff.csrf_token)) throw new HttpError('โทเคนคำขอไม่ถูกต้อง', 403)
+        const found = await provisionPost({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, body)
+        if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+        return send(res, found)
       }
 
       const result = await db.transaction(async (client) => {

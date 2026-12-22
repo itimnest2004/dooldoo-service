@@ -11,7 +11,7 @@
     "migrate:test": "node --env-file-if-exists=.env src/migrate.ts test",
     "build": "vite build ui",
     "typecheck": "tsc --noEmit",
-    "test": "node --env-file-if-exists=.env --test test/*.test.ts"
+    "test": "node --env-file-if-exists=.env --test --test-concurrency=1 test/*.test.ts"
   },
   "dependencies": {
     "pg": "^8.16.3"

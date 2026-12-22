@@ -1,0 +1,425 @@
+import { randomUUID } from 'node:crypto'
+import type { Staff } from './auth.ts'
+import {
+  CoreTransportError, coreEnvNames, notConnectedMessage, type CoreClient, type CoreResult,
+} from './core-client.ts'
+import type { Database, Queryable } from './db.ts'
+import { HttpError, requiredText, uuid } from './input.ts'
+
+// Phase 2: คอนโซลเตรียมร่างคำขอและส่งให้ Core (RBAC-10) การอนุมัติอยู่ใน Core ล้วน ๆ
+// Service ไม่มีหน้าจอ/เส้นทางอนุมัติ และไม่เขียนสคีมาบริษัทหรือตาราง core
+
+export type Operation = 'create_tenant' | 'assign_super_user' | 'revoke_super_user'
+export type DraftStatus = 'drafted' | 'approved' | 'submitting' | 'unconfirmed' | 'executed' | 'rejected' | 'expired' | 'failed' | 'cancelled'
+
+export type DraftRow = {
+  id: string
+  operation: Operation
+  tenant_id: string | null
+  tenant_label: string
+  approval_id: string
+  idempotency_key: string
+  confirmation_ref: string
+  reason: string
+  payload: Record<string, unknown>
+  status: DraftStatus
+  maybe_sent: boolean
+  requested_by_name: string
+  attempt_count: number
+  last_attempt_at: string | null
+  last_error_code: string | null
+  last_error_message: string | null
+  core_request_id: string | null
+  result: Record<string, unknown> | null
+  created_at: string
+  updated_at: string
+  expires_at: string
+}
+
+export type CoreLink = { client?: CoreClient, missing: string[] }
+export type Context = { db: Database, core: CoreLink, staff: Staff, token: string }
+
+const approvalHours = 24
+const replayDays = 30
+const stuckSeconds = 150
+const ownerOnly = 'เฉพาะเจ้าของใช้งานส่วนจัดการบริษัทและ Super User ได้'
+
+export function requireProvisionOwner(staff: Staff) {
+  if (staff.role !== 'owner') throw new HttpError(ownerOnly, 403)
+}
+
+export function coreStatus(link: CoreLink) {
+  return { enabled: !!link.client, message: link.client ? 'เชื่อมต่อ Core แล้ว' : notConnectedMessage, missing: link.client ? [] : link.missing }
+}
+
+function client(ctx: Context) {
+  if (!ctx.core.client) throw new HttpError(notConnectedMessage, 503)
+  return ctx.core.client
+}
+
+// ข้อความจาก Core ผ่านได้เฉพาะข้อความสั้น ไม่มีอักขระควบคุม
+function safeText(value: unknown, max = 300) {
+  return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : ''
+}
+
+function coreFailure(result: CoreResult): never {
+  const message = safeText(result.body.error) || 'Core ปฏิเสธคำขอ'
+  const code = safeText(result.body.code, 60)
+  throw new HttpError(code ? `${message} (${code})` : message, result.status === 404 ? 404 : 502)
+}
+
+function transportFailure(err: unknown): never {
+  if (err instanceof HttpError) throw err
+  if (err instanceof CoreTransportError) {
+    throw new HttpError(err.code === 'TIMEOUT' ? 'Core ตอบช้าเกินกำหนด กรุณาตรวจผลอีกครั้ง' : 'เชื่อมต่อ Core ไม่ได้ กรุณาลองใหม่', 504)
+  }
+  throw err
+}
+
+async function viaCore(work: () => Promise<CoreResult>) {
+  try {
+    return await work()
+  } catch (err) {
+    return transportFailure(err)
+  }
+}
+
+export function reasonText(value: unknown) {
+  const reason = requiredText(value, 'เหตุผล', 500)
+  if (/[\u0000-\u001f\u007f]/.test(reason)) throw new HttpError('เหตุผลมีอักขระที่ไม่อนุญาต')
+  return reason
+}
+
+function validUuid(value: unknown, label: string) {
+  try {
+    return uuid(typeof value === 'string' ? value.trim() : value, label).toLowerCase()
+  } catch {
+    throw new HttpError(`${label}ต้องเป็นรหัส UUID`)
+  }
+}
+
+function vatRate(value: unknown) {
+  const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : ''
+  if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(text) || Number(text) > 100) throw new HttpError('อัตรา VAT ต้องเป็นตัวเลข 0–100 ทศนิยมไม่เกินสองตำแหน่ง')
+  return Number(text).toFixed(2)
+}
+
+function summary(row: DraftRow) {
+  const p = row.payload
+  return row.operation === 'create_tenant'
+    ? { companyName: p.companyName, vatRate: p.vatRate, taxIdProvided: typeof p.taxId === 'string', initialSuperUserId: p.initialSuperUserId }
+    : { action: p.action, userId: p.userId, expectedRbacRevision: p.expectedRbacRevision }
+}
+
+export function publicDraft(row: DraftRow) {
+  return {
+    id: row.id, operation: row.operation, tenantId: row.tenant_id, tenantLabel: row.tenant_label,
+    approvalId: row.approval_id, idempotencyKey: row.idempotency_key, confirmationRef: row.confirmation_ref,
+    reason: row.reason, summary: summary(row), status: row.status, maybeSent: row.maybe_sent,
+    requestedByName: row.requested_by_name, attemptCount: row.attempt_count, lastAttemptAt: row.last_attempt_at,
+    lastErrorCode: row.last_error_code, lastErrorMessage: row.last_error_message, coreRequestId: row.core_request_id,
+    result: row.result, createdAt: row.created_at, updatedAt: row.updated_at, expiresAt: row.expires_at,
+  }
+}
+
+type AuditEntry = {
+  draftId: string, action: string, tenantId?: string | null, attemptId?: string | null, requestId?: string | null,
+  outcome?: string, httpStatus?: number, detail?: Record<string, unknown>
+}
+
+// audit ผู้ให้บริการ: ไม่เก็บ token, session, เลขภาษี หรือ body ดิบ
+async function record(db: Queryable, staff: Staff, entry: AuditEntry) {
+  await db.query(
+    `INSERT INTO dooldoo_service.provision_audit
+       (draft_id, staff_id, staff_name, action, tenant_id, attempt_id, core_request_id, outcome, http_status, detail)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [entry.draftId, staff.id, staff.display_name, entry.action, entry.tenantId ?? null, entry.attemptId ?? null,
+      entry.requestId ?? null, entry.outcome ?? null, entry.httpStatus ?? null, JSON.stringify(entry.detail ?? {})],
+  )
+}
+
+async function loadDraft(db: Queryable, id: string, lock = false) {
+  const { rows } = await db.query<DraftRow>(
+    `SELECT * FROM dooldoo_service.provision_draft WHERE id = $1${lock ? ' FOR UPDATE' : ''}`, [uuid(id, 'ร่างคำขอ')],
+  )
+  if (!rows[0]) throw new HttpError('ไม่พบร่างคำขอ', 404)
+  return rows[0]
+}
+
+// ร่างที่ยังไม่เคยส่งและพ้น 24 ชั่วโมงถือว่าหมดอายุ (ตรงกับอายุ approval ใน Core)
+async function expireStale(ctx: Context) {
+  await ctx.db.transaction(async (tx) => {
+    const { rows } = await tx.query<{ id: string, tenant_id: string | null }>(
+      `UPDATE dooldoo_service.provision_draft SET status = 'expired', updated_at = now()
+       WHERE status IN ('drafted', 'approved') AND NOT maybe_sent AND expires_at <= now() RETURNING id, tenant_id`,
+    )
+    for (const row of rows) await record(tx, ctx.staff, { draftId: row.id, action: 'expired', tenantId: row.tenant_id, outcome: 'expired', detail: { by: 'system' } })
+  })
+}
+
+export async function listTenants(ctx: Context, params: URLSearchParams) {
+  const q = (params.get('q') ?? '').trim()
+  if (q.length > 100) throw new HttpError('คำค้นยาวเกิน 100 ตัวอักษร')
+  const cursor = params.get('cursor') ?? ''
+  if (cursor.length > 512) throw new HttpError('cursor ไม่ถูกต้อง')
+  const result = await viaCore(() => client(ctx).listTenants({ sessionToken: ctx.token }, { q: q || undefined, cursor: cursor || undefined, limit: 50 }))
+  if (result.status !== 200) coreFailure(result)
+  return { items: Array.isArray(result.body.items) ? result.body.items : [], nextCursor: typeof result.body.nextCursor === 'string' ? result.body.nextCursor : null }
+}
+
+export async function tenantDetail(ctx: Context, tenantId: string): Promise<Record<string, unknown>> {
+  const id = validUuid(tenantId, 'บริษัท')
+  const result = await viaCore(() => client(ctx).getTenant({ sessionToken: ctx.token }, id))
+  if (result.status !== 200) coreFailure(result)
+  await expireStale(ctx)
+  const { rows } = await ctx.db.query<DraftRow>(
+    `SELECT * FROM dooldoo_service.provision_draft WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 50`, [id],
+  )
+  // สัญญา RBAC-10 คืนเพียงจำนวน Super User ถ้า Core ส่ง superUsers เพิ่มจะแสดงด้วย
+  const superUsers = Array.isArray(result.body.superUsers) ? result.body.superUsers.slice(0, 100) : undefined
+  return { ...result.body, superUsers, drafts: rows.map(publicDraft) }
+}
+
+export async function listDrafts(ctx: Context) {
+  await expireStale(ctx)
+  const { rows } = await ctx.db.query<DraftRow>(`SELECT * FROM dooldoo_service.provision_draft ORDER BY created_at DESC LIMIT 100`)
+  return rows.map(publicDraft)
+}
+
+export async function draftDetail(ctx: Context, id: string) {
+  await expireStale(ctx)
+  const draft = await loadDraft(ctx.db, id)
+  const timeline = await ctx.db.query(
+    `SELECT id, action, outcome, http_status, core_request_id, attempt_id, staff_name, detail, created_at
+     FROM dooldoo_service.provision_audit WHERE draft_id = $1 ORDER BY id`, [draft.id],
+  )
+  return { draft: publicDraft(draft), timeline: timeline.rows }
+}
+
+export async function auditTimeline(ctx: Context, params: URLSearchParams) {
+  const limit = Math.min(Math.max(Number(params.get('limit')) || 100, 1), 200)
+  const { rows } = await ctx.db.query(
+    `SELECT a.id, a.draft_id, a.action, a.outcome, a.http_status, a.core_request_id, a.attempt_id, a.staff_name, a.tenant_id,
+            a.detail, a.created_at, d.operation, d.tenant_label
+     FROM dooldoo_service.provision_audit a JOIN dooldoo_service.provision_draft d ON d.id = a.draft_id
+     ORDER BY a.id DESC LIMIT $1`, [limit],
+  )
+  return rows
+}
+
+type DraftInput = { operation: Operation, tenantId: string | null, label: string, payload: Record<string, unknown>, approvalId: string, idempotencyKey: string }
+
+async function insertDraft(ctx: Context, input: DraftInput, confirmationRef: string, reason: string) {
+  return ctx.db.transaction(async (tx) => {
+    const { rows } = await tx.query<DraftRow>(
+      `INSERT INTO dooldoo_service.provision_draft
+         (operation, tenant_id, tenant_label, approval_id, idempotency_key, confirmation_ref, reason, payload, status,
+          requested_by, requested_by_name, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'drafted', $9, $10, now() + make_interval(hours => $11)) RETURNING *`,
+      [input.operation, input.tenantId, input.label, input.approvalId, input.idempotencyKey, confirmationRef, reason,
+        JSON.stringify(input.payload), ctx.staff.id, ctx.staff.display_name, approvalHours],
+    )
+    await record(tx, ctx.staff, { draftId: rows[0].id, action: 'draft_created', tenantId: input.tenantId, outcome: 'drafted', detail: { operation: input.operation } })
+    return publicDraft(rows[0])
+  })
+}
+
+// ร่างทุกรายการสร้าง approvalId และ idempotency key เป็น UUID v4 ใหม่ แล้วเก็บก่อนส่งเสมอ
+export async function createDraft(ctx: Context, body: Record<string, unknown>) {
+  const operation = body.operation
+  const reason = reasonText(body.reason)
+  const confirmationRef = validUuid(body.confirmationRef, 'รหัสอ้างอิงหลักฐานยืนยัน')
+  const approvalId = randomUUID()
+  const idempotencyKey = randomUUID()
+
+  if (operation === 'create_tenant') {
+    client(ctx)
+    const companyName = requiredText(body.companyName, 'ชื่อบริษัท', 200)
+    if (/[\u0000-\u001f\u007f]/.test(companyName)) throw new HttpError('ชื่อบริษัทมีอักขระที่ไม่อนุญาต')
+    const taxId = typeof body.taxId === 'string' ? body.taxId.trim() : ''
+    if (taxId && !/^\d{13}$/.test(taxId)) throw new HttpError('เลขภาษีต้องเป็นตัวเลข 13 หลัก')
+    const payload = {
+      companyName, ...(taxId ? { taxId } : {}), vatRate: vatRate(body.vatRate ?? '7'),
+      initialSuperUserId: validUuid(body.initialSuperUserId, 'บัญชี Core ของ Super User คนแรก'), confirmationRef, reason, approvalId,
+    }
+    return insertDraft(ctx, { operation, tenantId: null, label: companyName, payload, approvalId, idempotencyKey }, confirmationRef, reason)
+  }
+
+  if (operation === 'assign_super_user' || operation === 'revoke_super_user') {
+    const tenantId = validUuid(body.tenantId, 'บริษัท')
+    const detail = await tenantDetail(ctx, tenantId)
+    const tenant = detail.tenant as Record<string, unknown> | undefined
+    const revision = Number(body.expectedRbacRevision)
+    if (!Number.isInteger(revision) || revision < 0) throw new HttpError('revision ของ RBAC ไม่ถูกต้อง')
+    if (operation === 'revoke_super_user' && detail.rbacMode !== 'rbac') {
+      throw new HttpError('บริษัทยังอยู่ในโหมด legacy ถอน Super User ไม่ได้ การแต่งตั้งครั้งแรกเป็นขั้น cutover', 409)
+    }
+    const payload = {
+      action: operation === 'assign_super_user' ? 'assign' : 'revoke', userId: validUuid(body.userId, 'บัญชี Core ของผู้ใช้'),
+      expectedRbacRevision: revision, confirmationRef, reason, approvalId,
+    }
+    return insertDraft(ctx, { operation, tenantId, label: safeText(tenant?.companyName, 200) || tenantId, payload, approvalId, idempotencyKey }, confirmationRef, reason)
+  }
+  throw new HttpError('ไม่รู้จักประเภทคำขอ')
+}
+
+export async function cancelDraft(ctx: Context, id: string, body: Record<string, unknown>) {
+  const reason = reasonText(body.reason)
+  return ctx.db.transaction(async (tx) => {
+    const draft = await loadDraft(tx, id, true)
+    if (!['drafted', 'approved'].includes(draft.status) || draft.maybe_sent) {
+      throw new HttpError('ยกเลิกได้เฉพาะร่างที่ยังไม่เคยส่งไป Core', 409)
+    }
+    await tx.query(`UPDATE dooldoo_service.provision_draft SET status = 'cancelled', updated_at = now() WHERE id = $1`, [draft.id])
+    await record(tx, ctx.staff, { draftId: draft.id, action: 'cancelled', tenantId: draft.tenant_id, outcome: 'cancelled', detail: { reason } })
+    return publicDraft(await loadDraft(tx, id))
+  })
+}
+
+// ตรวจสถานะอนุมัติที่ Core (ส่วนเสริมอ่านอย่างเดียว) Service ไม่อนุมัติหรือเปลี่ยนสถานะอนุมัติเอง
+export async function checkApproval(ctx: Context, id: string) {
+  const draft = await loadDraft(ctx.db, id)
+  if (!['drafted', 'approved'].includes(draft.status)) throw new HttpError('ร่างนี้ไม่ต้องตรวจสถานะอนุมัติแล้ว', 409)
+  const result = await viaCore(() => client(ctx).getApproval({ sessionToken: ctx.token }, draft.approval_id))
+  const state = result.status === 200 ? safeText(result.body.status, 30) : ''
+  const next: DraftStatus | undefined = state === 'approved' ? 'approved' : state === 'pending' ? 'drafted'
+    : state === 'rejected' || state === 'revoked' ? 'rejected' : state === 'expired' ? 'expired' : undefined
+  return ctx.db.transaction(async (tx) => {
+    const current = await loadDraft(tx, id, true)
+    if (['drafted', 'approved'].includes(current.status) && next) {
+      await tx.query(`UPDATE dooldoo_service.provision_draft SET status = $2, updated_at = now() WHERE id = $1`, [current.id, next])
+    }
+    await record(tx, ctx.staff, {
+      draftId: current.id, action: 'approval_checked', tenantId: current.tenant_id, requestId: result.requestId,
+      outcome: next ?? 'unknown', httpStatus: result.status, detail: { coreStatus: state || null },
+    })
+    return { draft: publicDraft(await loadDraft(tx, id)), known: !!next }
+  })
+}
+
+type Outcome = { status: DraftStatus, ok: boolean, sent: boolean, code?: string, message?: string, resend?: boolean }
+
+const definitive: Record<string, string> = {
+  IDEMPOTENCY_CONFLICT: 'คีย์เดิมถูกใช้กับข้อมูลอื่น ให้สร้างร่างใหม่',
+  REPLAY_WINDOW_EXPIRED: 'พ้นช่วงเก็บผลของ Core แล้ว ตรวจ ledger กับผู้ดูแลก่อนสร้างรายการใหม่',
+  STALE_RBAC_REVISION: 'revision ของ RBAC เปลี่ยนแล้ว ให้สร้างร่างใหม่และขออนุมัติใหม่',
+  LAST_SUPER_USER: 'ต้องเหลือ Super User ที่ใช้งานได้อย่างน้อยหนึ่งคน',
+  STATE_CONFLICT: 'สถานะบริษัทขัดกับคำขอนี้',
+  TARGET_NOT_ELIGIBLE: 'บัญชีหรือหลักฐานยืนยันของผู้รับสิทธิ์ใช้ไม่ได้',
+  CUTOVER_NOT_READY: 'บริษัทยังไม่ผ่านเกณฑ์ cutover (shadow diff และการรับรองจากเจ้าของบริษัท) จึงยังอยู่ในโหมด legacy',
+}
+
+function classify(result: CoreResult, hadSent: boolean): Outcome {
+  const code = safeText(result.body.code, 60)
+  const message = safeText(result.body.error)
+  const { status } = result
+  if (status === 200 || status === 201) return { status: 'executed', ok: true, sent: true }
+  if (code === 'APPROVAL_REQUIRED') return { status: hadSent ? 'unconfirmed' : 'drafted', ok: false, sent: hadSent, code, message: 'ยังไม่ได้รับอนุมัติใน Core หรืออนุมัติหมดอายุ/ถูกเพิกถอน', resend: true }
+  if (status === 401 || status === 403) return { status: hadSent ? 'unconfirmed' : 'drafted', ok: false, sent: hadSent, code, message: message || 'Core ไม่อนุญาตคำขอนี้', resend: true }
+  if (code === 'REQUEST_IN_PROGRESS' || status === 429 || status === 503 || status >= 500) {
+    return { status: 'unconfirmed', ok: false, sent: true, code: code || `HTTP_${status}`, message: message || 'Core ยังไม่พร้อม กรุณาลองส่งซ้ำด้วยคีย์เดิม', resend: true }
+  }
+  return { status: 'failed', ok: false, sent: true, code: code || `HTTP_${status}`, message: definitive[code] ?? (message || 'Core ปฏิเสธคำขอ') }
+}
+
+function resultFields(body: Record<string, unknown>) {
+  const allowed = ['tenantId', 'tenantCode', 'companyId', 'initialSuperUserId', 'userId', 'action', 'rbacMode', 'rbacRevision']
+  return Object.fromEntries(allowed.filter((key) => body[key] !== undefined && typeof body[key] !== 'object').map((key) => [key, body[key]]))
+}
+
+// ส่งร่างไป Core ด้วย Idempotency-Key เดิมทุกครั้ง ไม่ถือ transaction ฐานข้อมูลระหว่างรอ Core
+export async function submitDraft(ctx: Context, id: string, body: Record<string, unknown>) {
+  if (body.confirm !== true) throw new HttpError('กรุณายืนยันก่อนส่งไป Core')
+  const confirmReason = reasonText(body.reason)
+  const coreClient = client(ctx)
+  const attemptId = randomUUID()
+
+  const draft = await ctx.db.transaction(async (tx) => {
+    const row = await loadDraft(tx, id, true)
+    const now = Date.now()
+    if (['executed', 'cancelled', 'rejected', 'failed', 'expired'].includes(row.status)) throw new HttpError('ร่างนี้ปิดแล้ว ส่งซ้ำไม่ได้', 409)
+    const age = now - new Date(row.created_at).getTime()
+    const everSent = row.maybe_sent || row.status === 'submitting'
+    if (!everSent && now >= new Date(row.expires_at).getTime()) {
+      await tx.query(`UPDATE dooldoo_service.provision_draft SET status = 'expired', updated_at = now() WHERE id = $1`, [row.id])
+      await record(tx, ctx.staff, { draftId: row.id, action: 'expired', tenantId: row.tenant_id, outcome: 'expired' })
+      throw new HttpError('ร่างหมดอายุแล้ว (24 ชั่วโมง) กรุณาสร้างร่างใหม่และขออนุมัติใหม่', 409)
+    }
+    if (everSent && age >= replayDays * 86_400_000) {
+      throw new HttpError('พ้นช่วงเก็บผลของ Core (30 วัน) แล้ว ตรวจ ledger กับผู้ดูแลก่อนสร้างรายการใหม่', 409)
+    }
+    if (row.status === 'submitting' && row.last_attempt_at && now - new Date(row.last_attempt_at).getTime() < stuckSeconds * 1000) {
+      throw new HttpError('กำลังส่งไป Core อยู่ กรุณารอแล้วตรวจผลอีกครั้ง', 409)
+    }
+    await tx.query(
+      `UPDATE dooldoo_service.provision_draft
+       SET status = 'submitting', attempt_count = attempt_count + 1, last_attempt_id = $2, last_attempt_at = now(), updated_at = now()
+       WHERE id = $1`, [row.id, attemptId],
+    )
+    await record(tx, ctx.staff, {
+      draftId: row.id, action: row.attempt_count ? 'retry' : 'submit', tenantId: row.tenant_id, attemptId, outcome: 'sending',
+      detail: { attempt: row.attempt_count + 1, confirmReason },
+    })
+    return row
+  })
+
+  let result: CoreResult | undefined
+  let transport: CoreTransportError | undefined
+  try {
+    const call = { sessionToken: ctx.token }
+    result = draft.operation === 'create_tenant'
+      ? await coreClient.createTenant(call, draft.idempotency_key, draft.payload)
+      : await coreClient.changeSuperUser(call, draft.tenant_id!, draft.idempotency_key, draft.payload)
+  } catch (err) {
+    transport = err instanceof CoreTransportError ? err : new CoreTransportError('NETWORK', 'เชื่อมต่อ Core ไม่ได้')
+  }
+
+  return ctx.db.transaction(async (tx) => {
+    const outcome: Outcome = result
+      ? classify(result, draft.maybe_sent)
+      : transport?.code === 'CONFIG'
+        ? { status: draft.maybe_sent ? 'unconfirmed' : 'drafted', ok: false, sent: draft.maybe_sent, code: 'CONFIG', message: notConnectedMessage, resend: true }
+        : { status: 'unconfirmed', ok: false, sent: true, code: transport?.code ?? 'NETWORK', message: transport?.code === 'TIMEOUT' ? 'Core ตอบช้า ผลยังไม่ชัดเจน ให้ลองส่งซ้ำด้วยคีย์เดิมเพื่อตรวจผล' : 'เชื่อมต่อ Core ไม่ได้ ให้ลองส่งซ้ำด้วยคีย์เดิม', resend: true }
+    const executed = outcome.ok && result ? resultFields(result.body) : null
+    const tenantId = executed && typeof executed.tenantId === 'string' && /^[0-9a-f-]{36}$/i.test(executed.tenantId) ? executed.tenantId : draft.tenant_id
+    await tx.query(
+      `UPDATE dooldoo_service.provision_draft
+       SET status = $2, maybe_sent = $3, tenant_id = $4, core_request_id = COALESCE($5, core_request_id), result = COALESCE($6, result),
+           last_error_code = $7, last_error_message = $8, updated_at = now()
+       WHERE id = $1`,
+      [draft.id, outcome.status, draft.maybe_sent || outcome.sent, tenantId, result?.requestId ?? null, executed ? JSON.stringify(executed) : null,
+        outcome.ok ? null : outcome.code ?? null, outcome.ok ? null : outcome.message ?? null],
+    )
+    await record(tx, ctx.staff, {
+      draftId: draft.id, action: outcome.ok ? 'executed' : 'result', tenantId, attemptId, requestId: result?.requestId,
+      outcome: outcome.status, httpStatus: result?.status, detail: { code: outcome.code ?? null, replay: result?.replay ?? false },
+    })
+    return { draft: publicDraft(await loadDraft(tx, id)), ok: outcome.ok, message: outcome.ok ? (result?.replay ? 'Core คืนผลเดิมของรายการนี้ (replay)' : 'Core ดำเนินการแล้ว') : outcome.message }
+  })
+}
+
+export const provisionEnvNames = Object.values(coreEnvNames)
+
+// เส้นทาง GET /api/provision/* คืน undefined เมื่อไม่ใช่เส้นทางที่รู้จัก
+export async function provisionGet(ctx: Context, path: string, params: URLSearchParams) {
+  requireProvisionOwner(ctx.staff)
+  if (path === '/api/provision/status') return coreStatus(ctx.core)
+  if (path === '/api/provision/tenants') return listTenants(ctx, params)
+  if (path === '/api/provision/drafts') return listDrafts(ctx)
+  if (path === '/api/provision/audit') return auditTimeline(ctx, params)
+  const tenant = /^\/api\/provision\/tenants\/([^/]+)$/.exec(path)
+  if (tenant) return tenantDetail(ctx, tenant[1])
+  const draft = /^\/api\/provision\/drafts\/([^/]+)$/.exec(path)
+  if (draft) return draftDetail(ctx, draft[1])
+  return undefined
+}
+
+export async function provisionPost(ctx: Context, path: string, body: Record<string, unknown>) {
+  requireProvisionOwner(ctx.staff)
+  if (path === '/api/provision/drafts') return createDraft(ctx, body)
+  const action = /^\/api\/provision\/drafts\/([^/]+)\/(submit|cancel|check)$/.exec(path)
+  if (action?.[2] === 'submit') return submitDraft(ctx, action[1], body)
+  if (action?.[2] === 'cancel') return cancelDraft(ctx, action[1], body)
+  if (action?.[2] === 'check') return checkApproval(ctx, action[1])
+  return undefined
+}

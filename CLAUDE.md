@@ -20,6 +20,7 @@
 - กฎความปลอดภัย ข้อมูล และ git ใช้ร่วมกับ core: อ่าน `../dooldoo/CLAUDE.md` หัวข้อ "ความปลอดภัยและข้อมูล" และ "Git และการส่งงาน"
 - ตารางของแอปนี้อยู่ในสคีมา `dooldoo_service` เท่านั้น (migration ใน `src/schema.sql` ต้อง idempotent) เขียนข้อมูล core ได้เฉพาะ `dooldoo.tenant_module_entitlement`, `dooldoo.tenant_module_entitlement_history`, `dooldoo.module_access_request` ห้ามแตะสคีมาบริษัท (`tenantNNNNNN`)
 - กติกาสิทธิ์โมดูลต้องตรงกับ core `src/module-entitlement.ts` (เงินเดือนต้องมี HR ถอน HR ถอนเงินเดือนด้วย) และทุกการเปลี่ยนสิทธิ์ต้องเพิ่มแถวประวัติและ audit
+- Phase 2: ร่างคำขอ provisioning และ provider audit อยู่ใน `dooldoo_service` (`provision_draft`, `provision_audit`) การเปลี่ยนบริษัท/Super User ทำผ่าน Core HTTP (mTLS, `src/core-client.ts`) ตามสัญญา RBAC-10 เท่านั้น ห้ามเขียนตาราง core หรือสคีมาบริษัทตรง และห้ามเพิ่มทางอนุมัติในคอนโซล (อนุมัติอยู่ใน Core) ห้าม log token/ใบรับรอง/เลขภาษี
 - SQL ใช้ `$n` เท่านั้น ข้อความ error ภาษาไทย `{ "error": "..." }`
 - ฐาน production (`DATABASE_URL`) ห้ามรันเทสต์ `npm run migrate` บน production ทำได้เมื่อมี backup และผู้สั่งงานอนุมัติ เทสต์ใช้ `DATABASE_URL_TEST` และห้ามปิด guard ใน `src/db-target.ts`
 - ห้าม commit `.env*` (ยกเว้น `*.example`) token รหัสผ่าน หรือข้อมูลลูกค้าจริง

@@ -49,10 +49,18 @@ export function sessionCookie(token: string, secure: boolean, clear = false) {
   return `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${clear ? 0 : sessionHours * 3600}${secure ? '; Secure' : ''}`
 }
 
-export function readSessionToken(header = '') {
+function cookieToken(header = '') {
   const token = header.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1)
-  return token && /^[a-f0-9]{64}$/.test(token) ? tokenHash(token) : ''
+  return token && /^[a-f0-9]{64}$/.test(token) ? token : ''
 }
+
+export function readSessionToken(header = '') {
+  const token = cookieToken(header)
+  return token ? tokenHash(token) : ''
+}
+
+// ค่า cookie ดิบ ใช้ส่งให้ Core ใน X-Service-Session เท่านั้น (Core hash แล้วตรวจกับทะเบียน session) ห้ามเก็บหรือ log
+export const rawSessionToken = cookieToken
 
 export async function audit(db: Queryable, staff: Staff, action: string, detail: Record<string, unknown> = {}) {
   await db.query(
