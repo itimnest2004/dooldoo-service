@@ -100,6 +100,13 @@ export function tenantDetailView(body: Record<string, unknown>) {
 
 const record_ = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 
+// สถานะสมาชิกที่ส่งต่อได้: active/disabled (RBAC-204) และ suspended/removed (RBAC-402) ค่าอื่น = unknown ซึ่งเลือกเป็นเป้าหมายไม่ได้
+export type MemberStatus = 'active' | 'disabled' | 'suspended' | 'removed' | 'unknown'
+const memberStatuses: readonly string[] = ['active', 'disabled', 'suspended', 'removed']
+export function memberStatus(value: unknown): MemberStatus {
+  return typeof value === 'string' && memberStatuses.includes(value) ? value as MemberStatus : 'unknown'
+}
+
 // RBAC-204 รายชื่อผู้ใช้ในบริษัทจาก Core ผ่าน allowlist เท่านั้น: userId, ชื่อที่แสดง, สถานะ, Super User, บทบาท (และธง legacyAdmin ในโหมด legacy)
 // ถ้า Core ส่งชื่อล็อกอิน อีเมล เบอร์ เลขบัตร หรือสิทธิ์เฉพาะคนมาเกินสัญญา จะไม่ถึง browser
 export function membersView(body: Record<string, unknown>) {
@@ -115,7 +122,7 @@ export function membersView(body: Record<string, unknown>) {
         : []
       return {
         userId: idOrNull(raw.userId), displayName: safeText(raw.displayName, 120),
-        status: raw.status === 'active' ? 'active' : raw.status === 'disabled' ? 'disabled' : 'unknown',
+        status: memberStatus(raw.status),
         isSuperUser: rbacMode === 'rbac' && raw.isSuperUser === true, roles,
         ...(rbacMode === 'legacy' ? { legacyAdmin: raw.legacyAdmin === true } : {}),
       }
@@ -134,6 +141,48 @@ export async function tenantMembers(ctx: Context, tenantId: string, params: URLS
   if (result.status !== 200) coreFailure(result)
   return membersView(result.body)
 }
+
+// RBAC-404 เลือก Super User จากสมาชิกของบริษัทเท่านั้น (บริษัทเดิม) Service ตรวจก่อนสร้างร่าง Core ตรวจซ้ำตอนยืนยันจริง
+export type MemberView = ReturnType<typeof membersView>['items'][number]
+type SuperOperation = 'assign_super_user' | 'revoke_super_user'
+const memberScanPages = 20
+
+// เหตุผลที่เลือกผู้ใช้คนนี้ไม่ได้ (undefined = เลือกได้) ใช้ตรงกันทั้ง backend และหน้าจอ
+export function targetProblem(member: Pick<MemberView, 'status' | 'isSuperUser'> | undefined, operation: SuperOperation, rbacMode: string) {
+  if (!member) return 'ไม่พบผู้ใช้นี้ในรายชื่อสมาชิกของบริษัท'
+  if (operation === 'assign_super_user') {
+    if (member.status !== 'active') return 'สมาชิกนี้ไม่ได้อยู่ในสถานะใช้งาน (ถูกระงับ ถอน หรือปิดบัญชี) แต่งตั้งไม่ได้'
+    if (rbacMode === 'rbac' && member.isSuperUser) return 'ผู้ใช้นี้เป็น Super User อยู่แล้ว'
+    return undefined
+  }
+  if (rbacMode !== 'rbac') return 'บริษัทยังอยู่ในโหมด legacy ถอน Super User ไม่ได้'
+  return member.isSuperUser ? undefined : 'ผู้ใช้นี้ไม่ได้เป็น Super User'
+}
+
+// ไล่หน้ารายชื่อจาก Core (100 คนต่อหน้า ไม่เกิน 20 หน้า) หา userId ที่เลือก
+async function findMember(ctx: Context, tenantId: string, userId: string) {
+  let cursor: string | undefined
+  for (let page = 0; page < memberScanPages; page++) {
+    const result = await viaCore(() => client(ctx).listMembers({ sessionToken: ctx.token }, tenantId, { cursor, limit: 100 }))
+    if (result.status !== 200) coreFailure(result)
+    const view = membersView(result.body)
+    const member = view.items.find((item) => item.userId === userId)
+    if (member || !view.nextCursor) return { member, rbacMode: view.rbacMode, complete: true }
+    cursor = view.nextCursor
+  }
+  return { member: undefined, rbacMode: 'unknown', complete: false }
+}
+
+async function eligibleTarget(ctx: Context, tenantId: string, userId: string, operation: SuperOperation, rbacMode: string) {
+  const found = await findMember(ctx, tenantId, userId)
+  if (!found.complete) throw new HttpError('บริษัทนี้มีสมาชิกมากเกินกว่าจะตรวจผู้ใช้เป้าหมายได้ครบ กรุณาติดต่อผู้ดูแลระบบ', 409)
+  const problem = targetProblem(found.member, operation, rbacMode)
+  if (problem) throw new HttpError(problem, 409)
+  return found.member!
+}
+
+// ชื่อเป้าหมายเก็บใน audit ผู้ให้บริการ (detail.target) ไม่อยู่ใน payload เพราะ payload คือ body ที่ส่ง Core ตามสัญญา (digest)
+const targetDetail = (member: MemberView) => ({ userId: member.userId, displayName: member.displayName })
 
 function coreFailure(result: CoreResult): never {
   const message = safeText(result.body.error) || 'Core ปฏิเสธคำขอ'
@@ -289,7 +338,20 @@ export async function draftDetail(ctx: Context, id: string) {
      FROM dooldoo_service.provision_audit WHERE draft_id = $1 ORDER BY id`, [draft.id],
   )
   const handoff = ['drafted', 'approved'].includes(draft.status) ? approverHandoff(draft) : null
-  return { draft: publicDraft(draft), timeline: timeline.rows, handoff }
+  return { draft: publicDraft(draft), timeline: timeline.rows, handoff, ...draftLinks(draft, timeline.rows) }
+}
+
+// RBAC-404 ชื่อผู้ใช้เป้าหมาย ณ ตอนสร้างร่าง และร่างก่อน/หลังเมื่อเปลี่ยนเป้าหมาย (จาก audit ผู้ให้บริการของร่างนี้)
+export function draftLinks(draft: Pick<DraftRow, 'payload'>, timeline: { action: string, detail?: unknown }[]) {
+  const detailOf = (action: string) => record_(timeline.find((row) => row.action === action)?.detail)
+  const created = detailOf('draft_created')
+  const target = record_(created.target)
+  const userId = idOrNull(draft.payload.userId ?? draft.payload.initialSuperUserId)
+  return {
+    target: userId ? { userId, displayName: target.userId === userId ? safeText(target.displayName, 120) || null : null } : null,
+    supersedes: idOrNull(created.supersedes),
+    supersededBy: idOrNull(detailOf('superseded').newDraftId),
+  }
 }
 
 export async function auditTimeline(ctx: Context, params: URLSearchParams) {
@@ -303,21 +365,29 @@ export async function auditTimeline(ctx: Context, params: URLSearchParams) {
   return rows
 }
 
-type DraftInput = { operation: Operation, tenantId: string | null, label: string, payload: Record<string, unknown>, approvalId: string, idempotencyKey: string }
+type DraftInput = {
+  operation: Operation, tenantId: string | null, label: string, payload: Record<string, unknown>, approvalId: string, idempotencyKey: string,
+  target?: ReturnType<typeof targetDetail>, supersedes?: string,
+}
+
+async function insertDraftIn(tx: Queryable, ctx: Context, input: DraftInput, confirmationRef: string, reason: string) {
+  const { rows } = await tx.query<DraftRow>(
+    `INSERT INTO dooldoo_service.provision_draft
+       (operation, tenant_id, tenant_label, approval_id, idempotency_key, confirmation_ref, reason, payload, status,
+        requested_by, requested_by_name, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'drafted', $9, $10, now() + make_interval(hours => $11)) RETURNING *`,
+    [input.operation, input.tenantId, input.label, input.approvalId, input.idempotencyKey, confirmationRef, reason,
+      JSON.stringify(input.payload), ctx.staff.id, ctx.staff.display_name, approvalHours],
+  )
+  await record(tx, ctx.staff, {
+    draftId: rows[0].id, action: 'draft_created', tenantId: input.tenantId, outcome: 'drafted',
+    detail: { operation: input.operation, ...(input.target ? { target: input.target } : {}), ...(input.supersedes ? { supersedes: input.supersedes } : {}) },
+  })
+  return rows[0]
+}
 
 async function insertDraft(ctx: Context, input: DraftInput, confirmationRef: string, reason: string) {
-  return ctx.db.transaction(async (tx) => {
-    const { rows } = await tx.query<DraftRow>(
-      `INSERT INTO dooldoo_service.provision_draft
-         (operation, tenant_id, tenant_label, approval_id, idempotency_key, confirmation_ref, reason, payload, status,
-          requested_by, requested_by_name, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'drafted', $9, $10, now() + make_interval(hours => $11)) RETURNING *`,
-      [input.operation, input.tenantId, input.label, input.approvalId, input.idempotencyKey, confirmationRef, reason,
-        JSON.stringify(input.payload), ctx.staff.id, ctx.staff.display_name, approvalHours],
-    )
-    await record(tx, ctx.staff, { draftId: rows[0].id, action: 'draft_created', tenantId: input.tenantId, outcome: 'drafted', detail: { operation: input.operation } })
-    return publicDraft(rows[0])
-  })
+  return ctx.db.transaction(async (tx) => publicDraft(await insertDraftIn(tx, ctx, input, confirmationRef, reason)))
 }
 
 // ร่างทุกรายการสร้าง approvalId และ idempotency key เป็น UUID v4 ใหม่ แล้วเก็บก่อนส่งเสมอ
@@ -350,13 +420,56 @@ export async function createDraft(ctx: Context, body: Record<string, unknown>) {
     if (operation === 'revoke_super_user' && detail.rbacMode !== 'rbac') {
       throw new HttpError('บริษัทยังอยู่ในโหมด legacy ถอน Super User ไม่ได้ การแต่งตั้งครั้งแรกเป็นขั้น cutover', 409)
     }
+    const userId = validUuid(body.userId, 'บัญชี Core ของผู้ใช้')
+    // RBAC-404 เป้าหมายต้องอยู่ในรายชื่อสมาชิกของบริษัทนี้ตาม Core และเข้าเกณฑ์ (แต่งตั้ง = active และยังไม่เป็น Super User / ถอน = เป็น Super User)
+    const member = await eligibleTarget(ctx, tenantId, userId, operation, detail.rbacMode)
     const payload = {
-      action: operation === 'assign_super_user' ? 'assign' : 'revoke', userId: validUuid(body.userId, 'บัญชี Core ของผู้ใช้'),
+      action: operation === 'assign_super_user' ? 'assign' : 'revoke', userId,
       expectedRbacRevision: revision, confirmationRef, reason, approvalId,
     }
-    return insertDraft(ctx, { operation, tenantId, label: tenant.companyName || tenantId, payload, approvalId, idempotencyKey }, confirmationRef, reason)
+    return insertDraft(ctx, { operation, tenantId, label: tenant.companyName || tenantId, payload, approvalId, idempotencyKey, target: targetDetail(member) }, confirmationRef, reason)
   }
   throw new HttpError('ไม่รู้จักประเภทคำขอ')
+}
+
+// RBAC-404 ข้อ 4 / AC-10 เปลี่ยนผู้ใช้เป้าหมายของร่างแต่งตั้ง/ถอน: การอนุมัติผูกกับ body (digest) และ Idempotency-Key เดิม จึงแก้ร่างเดิมไม่ได้
+// ระบบยกเลิกร่างเดิม (superseded) แล้วสร้างร่างใหม่ที่มี Approval ID และ Idempotency-Key ใหม่ ต้องขออนุมัติใหม่ที่ Core ทุกครั้ง
+// หลักฐานยืนยันต้องระบุผู้ใช้คนใหม่ จึงรับ confirmationRef ใหม่ revision ใช้ค่าปัจจุบันจาก Core
+export async function retargetDraft(ctx: Context, id: string, body: Record<string, unknown>) {
+  const reason = reasonText(body.reason)
+  const confirmationRef = validUuid(body.confirmationRef, 'รหัสอ้างอิงหลักฐานยืนยัน')
+  const userId = validUuid(body.userId, 'บัญชี Core ของผู้ใช้')
+  const current = await loadDraft(ctx.db, id)
+  assertRetargetable(current, userId)
+  const detail = await tenantDetail(ctx, current.tenant_id!)
+  const operation = current.operation as SuperOperation
+  const member = await eligibleTarget(ctx, current.tenant_id!, userId, operation, detail.rbacMode)
+  const revision = rbacRevision(detail.rbacRevision)
+  return ctx.db.transaction(async (tx) => {
+    // ตรวจซ้ำหลัง lock: อาจถูกส่ง/ยกเลิก/เปลี่ยนเป้าหมายไปแล้วระหว่างคุยกับ Core
+    const row = await loadDraft(tx, id, true)
+    assertRetargetable(row, userId)
+    const approvalId = randomUUID()
+    const payload = { action: row.payload.action, userId, expectedRbacRevision: revision, confirmationRef, reason, approvalId }
+    const next = await insertDraftIn(tx, ctx, {
+      operation, tenantId: row.tenant_id, label: detail.tenant.companyName || row.tenant_label, payload, approvalId, idempotencyKey: randomUUID(),
+      target: targetDetail(member), supersedes: row.id,
+    }, confirmationRef, reason)
+    await tx.query(`UPDATE dooldoo_service.provision_draft SET status = 'cancelled', updated_at = now() WHERE id = $1`, [row.id])
+    await record(tx, ctx.staff, {
+      draftId: row.id, action: 'superseded', tenantId: row.tenant_id, outcome: 'cancelled',
+      detail: { reason, newDraftId: next.id, previousStatus: row.status },
+    })
+    return { draft: publicDraft(next), superseded: publicDraft(await loadDraft(tx, row.id)) }
+  })
+}
+
+export function assertRetargetable(row: Pick<DraftRow, 'operation' | 'status' | 'maybe_sent' | 'tenant_id' | 'payload'>, userId: string) {
+  if (row.operation !== 'assign_super_user' && row.operation !== 'revoke_super_user') throw new HttpError('เปลี่ยนผู้ใช้เป้าหมายได้เฉพาะร่างแต่งตั้งหรือถอน Super User', 409)
+  if (!['drafted', 'approved'].includes(row.status) || row.maybe_sent || !row.tenant_id) {
+    throw new HttpError('เปลี่ยนผู้ใช้เป้าหมายได้เฉพาะร่างที่ยังไม่เคยส่งไป Core', 409)
+  }
+  if (row.payload.userId === userId) throw new HttpError('ผู้ใช้ที่เลือกเป็นเป้าหมายเดิมของร่างนี้อยู่แล้ว', 409)
 }
 
 export async function cancelDraft(ctx: Context, id: string, body: Record<string, unknown>) {
@@ -540,9 +653,10 @@ export async function provisionGet(ctx: Context, path: string, params: URLSearch
 export async function provisionPost(ctx: Context, path: string, body: Record<string, unknown>) {
   requireProvisionOwner(ctx.staff)
   if (path === '/api/provision/drafts') return createDraft(ctx, body)
-  const action = /^\/api\/provision\/drafts\/([^/]+)\/(submit|cancel|check)$/.exec(path)
+  const action = /^\/api\/provision\/drafts\/([^/]+)\/(submit|cancel|check|retarget)$/.exec(path)
   if (action?.[2] === 'submit') return submitDraft(ctx, action[1], body)
   if (action?.[2] === 'cancel') return cancelDraft(ctx, action[1], body)
+  if (action?.[2] === 'retarget') return retargetDraft(ctx, action[1], body)
   if (action?.[2] === 'check') return checkApproval(ctx, action[1])
   return undefined
 }

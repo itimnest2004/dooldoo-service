@@ -87,7 +87,8 @@ export async function startCoreStub(tls: { key: string, cert: string, ca: string
         const limit = Number(url.searchParams.get('limit') ?? 50)
         const page = found.items.slice(offset, offset + limit)
         const next = offset + limit < found.items.length ? String(offset + limit) : null
-        return reply(res, 200, { rbacMode: found.rbacMode, items: page, nextCursor: next, requestId: randomUUID() })
+        // โหมดตามบริษัทจริงของ stub (เช่น หลัง cutover) ถ้ามี
+        return reply(res, 200, { rbacMode: tenants.get(memberList[1])?.rbacMode ?? found.rbacMode, items: page, nextCursor: next, requestId: randomUUID() })
       }
       const tenant = /^\/tenants\/([0-9a-f-]{36})$/.exec(path)
       if (tenant) {

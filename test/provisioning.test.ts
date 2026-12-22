@@ -102,10 +102,22 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
   const legacy = stub.addTenant('บริษัท Legacy ทดสอบ', 'legacy', 0)
   const rbacTenant = stub.addTenant('บริษัท RBAC ทดสอบ', 'rbac', 2)
   rbacTenant.rbacRevision = 4
-  const draftBody = (extra: Json = {}) => ({
-    operation: 'assign_super_user', tenantId: legacy.tenantId, userId: randomUUID(), expectedRbacRevision: 0,
-    confirmationRef: randomUUID(), reason: 'ทดสอบ cutover บริษัทสังเคราะห์', ...extra,
-  })
+  // RBAC-404 เป้าหมายต้องเป็นสมาชิกของบริษัทตามรายชื่อจาก Core: เพิ่มสมาชิกใน stub ให้ (ถอน = เป็น Super User อยู่แล้ว)
+  const addMember = (tenantId: string, over: Json = {}) => {
+    const userId: string = over.userId ?? randomUUID()
+    const list = stub.members.get(tenantId) ?? { rbacMode: stub.tenants.get(tenantId)?.rbacMode ?? 'legacy', items: [] }
+    list.items.push({ displayName: `สมาชิก ${userId.slice(0, 4)}`, status: 'active', isSuperUser: false, roles: [], ...over, userId })
+    stub.members.set(tenantId, list)
+    return userId
+  }
+  const draftBody = (extra: Json = {}) => {
+    const body: Json = {
+      operation: 'assign_super_user', tenantId: legacy.tenantId, expectedRbacRevision: 0,
+      confirmationRef: randomUUID(), reason: 'ทดสอบ cutover บริษัทสังเคราะห์', ...extra,
+    }
+    if (body.userId === undefined) body.userId = addMember(body.tenantId, { isSuperUser: body.operation === 'revoke_super_user' })
+    return body
+  }
   const submit = (id: string, status = 200) => api(`/provision/drafts/${id}/submit`, status, { confirm: true, reason: 'ตรวจแล้ว ส่งไป Core' }, owner)
   const approve = (draft: Json) => stub.approve(draft.approvalId, 'approver-registered', 'service-owner')
 
@@ -285,7 +297,7 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
   })
 
   await t.test('revision เก่า/Super User คนสุดท้ายถูก Core ปฏิเสธและร่างปิดเป็น failed', async () => {
-    const stale = (await api('/provision/drafts', 200, draftBody({ tenantId: rbacTenant.tenantId, expectedRbacRevision: 1, userId: randomUUID() }), owner)).payload
+    const stale = (await api('/provision/drafts', 200, draftBody({ tenantId: rbacTenant.tenantId, expectedRbacRevision: 1 }), owner)).payload
     approve(stale)
     const result = (await submit(stale.id)).payload
     assert.equal(result.draft.status, 'failed')
@@ -331,6 +343,96 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
     await client.query('ROLLBACK TO SAVEPOINT guard')
     const rows = (await db.query(`SELECT count(*)::int AS n FROM dooldoo_service.provision_audit`)).rows[0].n
     assert.equal(rows, audit.length)
+  })
+
+  // RBAC-404 อยู่หลังเทสต์ audit (นับแถว audit ด้วย limit 100) เพื่อไม่เปลี่ยนเงื่อนไขของเทสต์เดิม
+  await t.test('RBAC-404 เลือกเป้าหมายจากสมาชิกที่เข้าเกณฑ์ และเปลี่ยนเป้าหมาย = ร่างใหม่ที่ต้องอนุมัติใหม่ (AC-10)', async () => {
+    const tenant = stub.addTenant('บริษัท RBAC404 ทดสอบ', 'rbac', 1)
+    tenant.rbacRevision = 7
+    stub.members.set(tenant.tenantId, { rbacMode: 'rbac', items: [] })
+    const su = addMember(tenant.tenantId, { displayName: 'คุณสมชาย', isSuperUser: true })
+    const twinA = addMember(tenant.tenantId, { displayName: 'คุณสมศรี' })
+    const twinB = addMember(tenant.tenantId, { displayName: 'คุณสมศรี' })
+    const suspended = addMember(tenant.tenantId, { displayName: 'คุณระงับ', status: 'suspended' })
+    const removed = addMember(tenant.tenantId, { displayName: 'คุณถอนแล้ว', status: 'removed' })
+    const odd = addMember(tenant.tenantId, { displayName: 'คุณสถานะแปลก', status: 'locked-by-x' })
+    const outsider = addMember(rbacTenant.tenantId, { displayName: 'คนนอกบริษัท' })
+    const body = (extra: Json) => draftBody({ tenantId: tenant.tenantId, expectedRbacRevision: 7, ...extra })
+    const posts = () => stub.seen.filter((r) => r.method === 'POST').length
+    const before = posts()
+
+    // สถานะใหม่จาก RBAC-402 ผ่าน allowlist ค่าที่ไม่รู้จัก = unknown
+    const view = (await api(`/provision/tenants/${tenant.tenantId}/members`, 200, undefined, owner)).payload
+    assert.deepEqual(view.items.map((m: Json) => m.status), ['active', 'active', 'active', 'suspended', 'removed', 'unknown'])
+
+    // ไม่เข้าเกณฑ์: นอกบริษัท / ไม่มีในรายชื่อ / ถูกระงับ / ถูกถอน / สถานะไม่รู้จัก / เป็น Super User แล้ว / ถอนคนที่ไม่ใช่ Super User
+    for (const [extra, pattern] of [
+      [{ userId: outsider }, /ไม่พบผู้ใช้นี้ในรายชื่อสมาชิก/],
+      [{ userId: randomUUID() }, /ไม่พบผู้ใช้นี้ในรายชื่อสมาชิก/],
+      [{ userId: suspended }, /ไม่ได้อยู่ในสถานะใช้งาน/],
+      [{ userId: removed }, /ไม่ได้อยู่ในสถานะใช้งาน/],
+      [{ userId: odd }, /ไม่ได้อยู่ในสถานะใช้งาน/],
+      [{ userId: su }, /เป็น Super User อยู่แล้ว/],
+      [{ userId: twinA, operation: 'revoke_super_user' }, /ไม่ได้เป็น Super User/],
+    ] as [Json, RegExp][]) {
+      assert.match((await api('/provision/drafts', 409, body(extra), owner)).payload.error, pattern)
+    }
+    assert.equal(posts(), before, 'ไม่มีการส่งคำขอเขียนไป Core')
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM dooldoo_service.provision_draft WHERE tenant_id = $1', [tenant.tenantId])).rows[0].n, 0)
+
+    // ชื่อซ้ำ: เลือกคนที่สองได้ ร่างผูก userId ที่เลือกและเก็บชื่อเป้าหมายใน audit
+    const draft = (await api('/provision/drafts', 200, body({ userId: twinB }), owner)).payload
+    assert.equal(draft.summary.userId, twinB)
+    const opened = (await api(`/provision/drafts/${draft.id}`, 200, undefined, owner)).payload
+    assert.deepEqual(opened.target, { userId: twinB, displayName: 'คุณสมศรี' })
+    assert.equal(opened.supersedes, null)
+    assert.equal(opened.handoff.body.userId, twinB)
+
+    // อนุมัติแล้วเปลี่ยนเป้าหมาย: staff ทำไม่ได้, เป้าหมายเดิม/ไม่เข้าเกณฑ์ไม่ได้, ต้องมีหลักฐานใหม่
+    approve(draft)
+    const retarget = (extra: Json = {}) => ({ userId: twinA, confirmationRef: randomUUID(), reason: 'ลูกค้าแจ้งผู้ใช้ผิดคน', ...extra })
+    await api(`/provision/drafts/${draft.id}/retarget`, 403, retarget(), employee)
+    await api(`/provision/drafts/${draft.id}/retarget`, 409, retarget({ userId: twinB }), owner)
+    await api(`/provision/drafts/${draft.id}/retarget`, 409, retarget({ userId: suspended }), owner)
+    await api(`/provision/drafts/${draft.id}/retarget`, 400, retarget({ confirmationRef: '' }), owner)
+    await api(`/provision/drafts/${draft.id}/retarget`, 400, retarget({ reason: ' ' }), owner)
+    tenant.rbacRevision = 8 // revision เปลี่ยนระหว่างนั้น ร่างใหม่ต้องใช้ค่าปัจจุบัน
+    const moved = (await api(`/provision/drafts/${draft.id}/retarget`, 200, retarget(), owner)).payload
+    assert.equal(moved.superseded.id, draft.id)
+    assert.equal(moved.superseded.status, 'cancelled')
+    assert.equal(moved.draft.status, 'drafted')
+    assert.notEqual(moved.draft.approvalId, draft.approvalId)
+    assert.notEqual(moved.draft.idempotencyKey, draft.idempotencyKey)
+    assert.equal(moved.draft.summary.userId, twinA)
+    assert.equal(moved.draft.summary.expectedRbacRevision, 8)
+    const next = (await api(`/provision/drafts/${moved.draft.id}`, 200, undefined, owner)).payload
+    assert.equal(next.supersedes, draft.id)
+    assert.deepEqual(next.target, { userId: twinA, displayName: 'คุณสมศรี' })
+    const old = (await api(`/provision/drafts/${draft.id}`, 200, undefined, owner)).payload
+    assert.equal(old.supersededBy, moved.draft.id)
+    assert.equal(old.handoff, null, 'ร่างเดิมไม่มีข้อมูลส่งผู้อนุมัติแล้ว')
+    assert.deepEqual(old.timeline.map((e: Json) => e.action), ['draft_created', 'superseded'])
+
+    // ร่างเดิมส่งไม่ได้ และเปลี่ยนเป้าหมายซ้ำไม่ได้ ร่างใหม่ส่งก่อนอนุมัติ → Core ตอบ APPROVAL_REQUIRED (การอนุมัติเดิมไม่ติดมา)
+    await submit(draft.id, 409)
+    await api(`/provision/drafts/${draft.id}/retarget`, 409, retarget({ userId: twinB }), owner)
+    const early = (await submit(moved.draft.id)).payload
+    assert.equal(early.draft.status, 'drafted')
+    assert.equal(early.draft.lastErrorCode, 'APPROVAL_REQUIRED')
+    approve(moved.draft)
+    const done = (await submit(moved.draft.id)).payload
+    assert.equal(done.draft.status, 'executed')
+    const wire = stub.seen.filter((r) => r.method === 'POST' && r.path.endsWith(`/tenants/${tenant.tenantId}/super-users`))
+    assert.deepEqual(wire.map((r) => (r.body as Json).userId), [twinA, twinA], 'ส่งเฉพาะเป้าหมายใหม่ ไม่เคยส่งร่างเดิม')
+    assert.ok(wire.every((r) => r.headers['idempotency-key'] === moved.draft.idempotencyKey))
+    // เปลี่ยนเป้าหมายหลังส่งแล้วไม่ได้
+    await api(`/provision/drafts/${moved.draft.id}/retarget`, 409, retarget({ userId: twinB }), owner)
+    // audit ของการเปลี่ยนเป้าหมายมีเหตุผลและลิงก์ร่างใหม่ ไม่มี token
+    const audit = (await db.query(`SELECT detail FROM dooldoo_service.provision_audit WHERE draft_id = $1 AND action = 'superseded'`, [draft.id])).rows
+    assert.equal(audit.length, 1)
+    assert.equal(audit[0].detail.newDraftId, moved.draft.id)
+    assert.equal(audit[0].detail.previousStatus, 'drafted')
+    assert.ok(!JSON.stringify(audit).includes(ownerToken))
   })
 
   await t.test('ไม่เขียนสคีมาบริษัทหรือตาราง core และ log ของไคลเอนต์ไม่มีความลับ', async () => {
