@@ -272,7 +272,11 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
     if (view === 'audit') void api<TimelineEntry[]>('/provision/audit').then(setAudit).catch((err) => fail(err))
   }, [view])
 
+  // RBAC-404 กดซ้ำเร็ว ๆ (ก่อนปุ่มถูกปิดจาก state) ต้องไม่ส่งคำขอเขียนซ้อน เช่น ได้ร่างสองฉบับ
+  const inflight = useRef(false)
   async function post<T>(path: string, body: Record<string, unknown>) {
+    if (inflight.current) return undefined
+    inflight.current = true
     setBusy(true)
     setDialogError('')
     setError('')
@@ -282,6 +286,7 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
       fail(err, dialogOpen.current)
       return undefined
     } finally {
+      inflight.current = false
       setBusy(false)
     }
   }
