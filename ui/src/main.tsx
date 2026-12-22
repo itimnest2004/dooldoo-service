@@ -4,6 +4,7 @@ import type { Staff } from '../../src/auth.ts'
 import type { AccessRequest, Company, History } from '../../src/entitlements.ts'
 import { moduleCodes as codes, modules as labels, type ModuleCode } from '../../src/modules.ts'
 import { Alert, ApiError, Brand, Chip, EmptyState, Icon, Skeleton, api, formValues, icons } from './common.tsx'
+import { TenantMembers } from './members.tsx'
 import { ProvisionPanel } from './provisioning.tsx'
 import './style.css'
 
@@ -81,6 +82,7 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
   const [staffRows, setStaffRows] = useState<StaffRow[]>()
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState('')
+  const [detailTab, setDetailTab] = useState<'modules' | 'members'>('modules')
   const [history, setHistory] = useState<{ id: string, rows: History[] }>()
   const [historyLoading, setHistoryLoading] = useState(false)
   const [operation, setOperation] = useState<Operation>()
@@ -183,6 +185,12 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
               <div><h2>{company.tenant_name}</h2><p className="code">{company.tenant_code}</p></div>
               <button className="btn" disabled={historyLoading} onClick={() => loadHistory(company.id)}><Icon name="history" size={17} />{historyLoading ? 'กำลังโหลด…' : history?.id === company.id ? 'โหลดประวัติใหม่' : 'ดูประวัติ'}</button>
             </div>
+            <div className="seg detail-tabs" role="tablist" aria-label="ข้อมูลบริษัท">
+              <button role="tab" aria-selected={detailTab === 'modules'} onClick={() => setDetailTab('modules')}>สิทธิ์โมดูล</button>
+              <button role="tab" aria-selected={detailTab === 'members'} onClick={() => setDetailTab('members')}>ผู้ใช้ในบริษัท</button>
+            </div>
+            {detailTab === 'members' && <TenantMembers tenantId={company.id} companyName={company.tenant_name} onSessionEnd={onSessionEnd} />}
+            {detailTab === 'modules' && <>
             <h3 className="section-title">สิทธิ์โมดูล</h3>
             <ul className="modules">{codes.map((code) => {
               const granted = company.modules[code] === true
@@ -215,7 +223,8 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
                 </div>
               </li>)}</ol> : <EmptyState icon="history" title="ยังไม่มีประวัติ" />}
             </div>}
-          </section> : <section className="panel detail"><EmptyState icon="building" title="เลือกบริษัทจากรายการ" hint="ดูและเปลี่ยนสิทธิ์โมดูลของบริษัทได้ที่นี่" /></section>}
+            </>}
+          </section> : <section className="panel detail"><EmptyState icon="building" title="เลือกบริษัทจากรายการ" hint="ดูและเปลี่ยนสิทธิ์โมดูล และดูผู้ใช้ในบริษัทได้ที่นี่" /></section>}
         </div>}
 
         {tab === 'requests' && data && <section className="panel" aria-label="คำขอที่รอตัดสิน">

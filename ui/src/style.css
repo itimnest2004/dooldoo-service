@@ -288,3 +288,27 @@ dialog { max-height: calc(100dvh - 2rem); overflow-y: auto; }
   .nav-item > .icon { display: none; }
   .count { padding-inline: .35rem; }
 }
+
+/* ---------- RBAC-204 ผู้ใช้ในบริษัท (อ่านอย่างเดียว) ---------- */
+.detail-tabs { margin-bottom: 1rem; }
+.members { display: grid; gap: .75rem; }
+.member-table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+.member-table th { text-align: left; color: var(--muted); font-size: .8rem; font-weight: 500; padding: .5rem .6rem; border-bottom: 1px solid var(--line); }
+.member-table td { padding: .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.member-table td strong { font-weight: 500; }
+.code.block { display: block; }
+.role-list { display: flex; flex-wrap: wrap; gap: .3rem; }
+.role-tag { display: inline-flex; align-items: center; min-height: 24px; padding: 0 .55rem; border: 1px solid var(--line-strong); border-radius: 999px; font-size: .8rem; background: var(--card); }
+.role-tag.system { border-color: var(--primary-line); background: var(--primary-soft); color: #3b30b0; }
+.member-cards { display: none; list-style: none; margin: 0; padding: 0; }
+.member-cards li { display: grid; gap: .5rem; padding: .75rem 0; border-bottom: 1px solid var(--line); }
+.member-card-head { display: flex; gap: .6rem; align-items: flex-start; min-width: 0; }
+.member-card-head .row-main { display: grid; min-width: 0; }
+.member-card-head .code { overflow-wrap: anywhere; }
+.member-card-tags { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; padding-left: 2.4rem; }
+@media (max-width: 640px) {
+  .member-table { display: none; }
+  .member-cards { display: block; }
+}
+.handoff-head .actions { gap: .4rem; margin: 0; justify-content: flex-end; }
+.handoff pre.handoff-body { padding: .6rem .7rem; border-radius: var(--radius-sm); background: var(--card); border: 1px solid var(--primary-line); }

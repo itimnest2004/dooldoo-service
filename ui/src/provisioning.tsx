@@ -20,6 +20,8 @@ type TenantDetail = {
   tenant: TenantSummary, rbacMode: 'legacy' | 'rbac', rbacRevision: number, activeSuperUserCount: number,
   superUsers?: { userId?: string, displayName?: string }[], drafts: Draft[],
 }
+// RBAC-204 ข้อมูลที่เครื่องมืออนุมัติของ Core (scripts/provision-approval.ts) ใช้คำนวณ digest ให้ตรงกับที่คอนโซลส่ง
+type Handoff = { idempotencyKey: string, requesterStaffId: string, tenantId: string | null, body: Record<string, unknown> }
 type TimelineEntry = {
   id: number, action: string, outcome: string | null, http_status: number | null, core_request_id: string | null, attempt_id: string | null,
   staff_name: string, created_at: string, draft_id?: string, tenant_label?: string, operation?: Operation, detail?: Record<string, unknown>,
@@ -98,7 +100,7 @@ function CopyButton({ text, label }: { text: string, label: string }) {
   }}><Icon name={done ? 'check' : 'copy'} size={16} />{done ? 'คัดลอกแล้ว' : label}</button>
 }
 
-function Handoff({ draft }: { draft: Draft }) {
+function Handoff({ draft, handoff }: { draft: Draft, handoff?: Handoff | null }) {
   const lines = [
     `คำขอ: ${operationLabel[draft.operation]}`,
     `บริษัท: ${draft.tenantLabel}`,
@@ -109,10 +111,26 @@ function Handoff({ draft }: { draft: Draft }) {
     `ผู้ขอ: ${draft.requestedByName}`,
     `หมดอายุ: ${when(draft.expiresAt)}`,
   ]
+  // body ครบทุกฟิลด์ (รวมเลขภาษีถ้ามี) ตามลำดับสัญญา ใช้เป็นไฟล์ --body ของเครื่องมืออนุมัติได้ตรง ๆ
+  const body = handoff ? JSON.stringify(handoff.body, null, 2) : ''
+  const tool = handoff ? [
+    `Idempotency-Key: ${handoff.idempotencyKey}`,
+    `ผู้ขอ (Service staff ID): ${handoff.requesterStaffId}`,
+    ...(handoff.tenantId ? [`Tenant ID: ${handoff.tenantId}`] : []),
+    `คำสั่ง: node scripts/provision-approval.ts approve --approver <รหัสผู้อนุมัติของคุณ> --requester ${handoff.requesterStaffId} --key ${handoff.idempotencyKey}`
+      + `${handoff.tenantId ? ` --tenant ${handoff.tenantId}` : ''} --body body.json --evidence <รหัสหลักฐานเจ้าของบริษัท>`,
+  ] : []
+  const all = [...lines, ...tool, ...(handoff ? ['body.json:', body] : [])].join('\n')
   return <div className="handoff">
-    <div className="handoff-head"><strong>รายละเอียดสำหรับผู้อนุมัติ</strong><CopyButton text={lines.join('\n')} label="คัดลอก" /></div>
+    <div className="handoff-head"><strong>รายละเอียดสำหรับผู้อนุมัติ</strong>
+      <span className="actions wrap">{handoff && <CopyButton text={body} label="คัดลอก body JSON" />}<CopyButton text={all} label="คัดลอกทั้งหมด" /></span></div>
     <pre>{lines.join('\n')}</pre>
-    <p className="hint">ส่งผ่านช่องทางงานที่ได้รับอนุมัติ ผู้อนุมัติเป็นบุคคลที่ลงทะเบียนไว้ใน Core และไม่ใช่เจ้าของคอนโซลนี้ อนุมัติที่ Core เท่านั้น</p>
+    {handoff ? <>
+      <pre>{tool.join('\n')}</pre>
+      <p className="hint">body.json (ต้องตรงทุกตัวอักษรกับที่คอนโซลจะส่ง ห้ามแก้)</p>
+      <pre className="handoff-body">{body}</pre>
+    </> : <p className="hint">กำลังโหลด Idempotency-Key และ body สำหรับผู้อนุมัติ…</p>}
+    <p className="hint">ส่งผ่านช่องทางงานที่ได้รับอนุมัติ ผู้อนุมัติเป็นบุคคลที่ลงทะเบียนไว้ใน Core และไม่ใช่เจ้าของคอนโซลนี้ อนุมัติที่ Core เท่านั้น ข้อมูลนี้มีเลขภาษี (ถ้าระบุ) ห้ามวางในช่องทางสาธารณะ</p>
   </div>
 }
 
@@ -147,6 +165,7 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
   const [drafts, setDrafts] = useState<Draft[]>()
   const [draftId, setDraftId] = useState('')
   const [draftTimeline, setDraftTimeline] = useState<TimelineEntry[]>()
+  const [handoff, setHandoff] = useState<Handoff | null>()
   const [audit, setAudit] = useState<TimelineEntry[]>()
   const [dialog, setDialog] = useState<Dialog>()
   const [error, setError] = useState('')
@@ -211,11 +230,15 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
     openingDraft.current = id
     setDraftId(id)
     setDraftTimeline(undefined)
+    setHandoff(undefined)
     try {
-      const result = await api<{ draft: Draft, timeline: TimelineEntry[] }>(`/provision/drafts/${id}`)
+      const result = await api<{ draft: Draft, timeline: TimelineEntry[], handoff: Handoff | null }>(`/provision/drafts/${id}`)
       setDrafts((rows) => rows?.map((row) => row.id === id ? result.draft : row))
-      // ไทม์ไลน์ต้องเป็นของร่างที่แสดงอยู่เท่านั้น
-      if (openingDraft.current === id) setDraftTimeline(result.timeline)
+      // ไทม์ไลน์และข้อมูลผู้อนุมัติต้องเป็นของร่างที่แสดงอยู่เท่านั้น
+      if (openingDraft.current === id) {
+        setDraftTimeline(result.timeline)
+        setHandoff(result.handoff)
+      }
     } catch (err) {
       fail(err)
     }
@@ -414,7 +437,7 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
           ['Core requestId', <span className="code">{draft.coreRequestId ?? '—'}</span>],
           ['หมดอายุอนุมัติ', when(draft.expiresAt)],
         ]} />
-        {['drafted', 'approved'].includes(draft.status) && <Handoff draft={draft} />}
+        {['drafted', 'approved'].includes(draft.status) && <Handoff draft={draft} handoff={handoff} />}
         <div className="actions wrap">
           {['drafted', 'approved'].includes(draft.status) && <button className="btn" disabled={busy || disabled} onClick={() => void check(draft)}><Icon name="refresh" size={16} />ตรวจสถานะอนุมัติที่ Core</button>}
           {['drafted', 'approved', 'unconfirmed'].includes(draft.status) && <button className="btn primary" disabled={busy || disabled} onClick={() => { setDialogError(''); setDialog({ kind: 'submit', draft }) }}><Icon name="send" size={16} />{draft.status === 'unconfirmed' ? 'ลองส่งซ้ำ (คีย์เดิม)' : 'ส่งไป Core'}</button>}

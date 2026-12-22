@@ -44,6 +44,21 @@ test('ไคลเอนต์ Core: mTLS, header ตามสัญญา, ล�
     assert.equal(seen.headers['idempotency-key'], undefined, 'GET ไม่ต้องมี Idempotency-Key')
   })
 
+  await t.test('RBAC-204 รายชื่อผู้ใช้ในบริษัท: GET อย่างเดียว path คงที่ ไม่มี Idempotency-Key และรหัสบริษัทต้องเป็น UUID', async () => {
+    const tenant = stub.addTenant('บริษัทรายชื่อผู้ใช้', 'rbac', 1)
+    stub.members.set(tenant.tenantId, { rbacMode: 'rbac', items: [] })
+    const result = await core.listMembers(call, tenant.tenantId.toUpperCase(), { cursor: 'abc', limit: 50 })
+    assert.equal(result.status, 200)
+    const seen = stub.seen.at(-1)!
+    assert.equal(seen.method, 'GET')
+    assert.equal(seen.path, `/internal/v1/tenants/${tenant.tenantId}/members?cursor=abc&limit=50`)
+    assert.equal(seen.headers['x-service-session'], session)
+    assert.equal(seen.headers['idempotency-key'], undefined)
+    assert.equal(seen.headers['content-type'], undefined)
+    await assert.rejects(core.listMembers(call, '../tenants'), (err: unknown) => err instanceof CoreTransportError && err.code === 'CONFIG')
+    assert.ok(logs.some((line) => line.includes('"operation":"tenants.members"')))
+  })
+
   await t.test('POST ใช้ JSON, Idempotency-Key UUID v4 และ body ตาม allowlist', async () => {
     const approvalId = randomUUID()
     stub.approve(approvalId, 'approver-1', 'owner-1')

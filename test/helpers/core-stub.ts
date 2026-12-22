@@ -10,7 +10,7 @@ type Tenant = {
   tenantId: string, tenantCode: string, companyName: string, status: 'active' | 'suspended',
   entitlements: { hr: boolean, payroll: boolean, transportation: boolean }, rbacMode: 'legacy' | 'rbac', rbacRevision: number, activeSuperUserCount: number,
 }
-type Approval = { status: 'pending' | 'approved' | 'rejected' | 'revoked' | 'consumed', requester?: string }
+type Approval = { status: 'pending' | 'approved' | 'rejected' | 'revoked' | 'consumed' | 'voided', requester?: string }
 export type SeenRequest = { method: string, path: string, headers: Record<string, string | string[] | undefined>, body: unknown, peer: string }
 
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -23,6 +23,8 @@ export async function startCoreStub(tls: { key: string, cert: string, ca: string
   const tenants = new Map<string, Tenant>()
   const approvals = new Map<string, Approval>()
   const ledger = new Map<string, { digest: string, status: number, body: Record<string, unknown> }>()
+  // RBAC-204 รายชื่อผู้ใช้ต่อบริษัท (เทสต์ใส่ฟิลด์เกินสัญญาได้ เพื่อพิสูจน์ allowlist ฝั่ง Service)
+  const members = new Map<string, { rbacMode: string, items: Record<string, unknown>[] }>()
   const seen: SeenRequest[] = []
   const control = { dropNextResponse: false, failNext: 0, delayMs: 0, approvalEndpoint: true }
 
@@ -76,6 +78,16 @@ export async function startCoreStub(tls: { key: string, cert: string, ca: string
           .sort((a, b) => a.tenantCode.localeCompare(b.tenantCode))
           .map(({ tenantId, tenantCode, companyName, status, entitlements }) => ({ tenantId, tenantCode, companyName, status, entitlements }))
         return reply(res, 200, { items, nextCursor: null, requestId: randomUUID() })
+      }
+      const memberList = /^\/tenants\/([0-9a-f-]{36})\/members$/.exec(path)
+      if (memberList) {
+        const found = members.get(memberList[1])
+        if (!found) return fail(res, 404, 'NOT_FOUND', 'ไม่พบบริษัท')
+        const offset = Number(url.searchParams.get('cursor') ?? 0) || 0
+        const limit = Number(url.searchParams.get('limit') ?? 50)
+        const page = found.items.slice(offset, offset + limit)
+        const next = offset + limit < found.items.length ? String(offset + limit) : null
+        return reply(res, 200, { rbacMode: found.rbacMode, items: page, nextCursor: next, requestId: randomUUID() })
       }
       const tenant = /^\/tenants\/([0-9a-f-]{36})$/.exec(path)
       if (tenant) {
@@ -149,7 +161,7 @@ export async function startCoreStub(tls: { key: string, cert: string, ca: string
   await once(server, 'listening')
   const port = (server.address() as AddressInfo).port
   return {
-    url: `https://127.0.0.1:${port}`, port, tenants, approvals, ledger, seen, control, addTenant,
+    url: `https://127.0.0.1:${port}`, port, tenants, approvals, ledger, seen, control, addTenant, members,
     // จำลองเครื่องมืออนุมัติของ Core (ไม่ใช่ส่วนของ Service): ผู้อนุมัติต้องไม่ใช่ผู้ขอ
     approve(approvalId: string, approver: string, requester: string) {
       if (approver === requester) throw new Error('ผู้ขอและผู้อนุมัติต้องเป็นคนละคน')

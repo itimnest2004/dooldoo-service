@@ -24,6 +24,7 @@ export type DraftRow = {
   payload: Record<string, unknown>
   status: DraftStatus
   maybe_sent: boolean
+  requested_by: string
   requested_by_name: string
   attempt_count: number
   last_attempt_at: string | null
@@ -46,6 +47,11 @@ const ownerOnly = 'เฉพาะเจ้าของใช้งานส่�
 
 export function requireProvisionOwner(staff: Staff) {
   if (staff.role !== 'owner') throw new HttpError(ownerOnly, 403)
+}
+
+// RBAC-204 รายชื่อผู้ใช้ในบริษัทเป็นการอ่านอย่างเดียว เจ้าของและเจ้าหน้าที่ดูได้
+export function requireProvisionReader(staff: Staff) {
+  if (staff.role !== 'owner' && staff.role !== 'staff') throw new HttpError('ไม่มีสิทธิ์ดูรายชื่อผู้ใช้ในบริษัท', 403)
 }
 
 export function coreStatus(link: CoreLink) {
@@ -90,6 +96,43 @@ export function tenantDetailView(body: Record<string, unknown>) {
     tenant: tenantSummaryView(body.tenant), rbacMode: body.rbacMode === 'rbac' ? 'rbac' : body.rbacMode === 'legacy' ? 'legacy' : 'unknown',
     rbacRevision: countOrNull(body.rbacRevision), activeSuperUserCount: countOrNull(body.activeSuperUserCount), superUsers,
   }
+}
+
+const record_ = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+
+// RBAC-204 รายชื่อผู้ใช้ในบริษัทจาก Core ผ่าน allowlist เท่านั้น: userId, ชื่อที่แสดง, สถานะ, Super User, บทบาท (และธง legacyAdmin ในโหมด legacy)
+// ถ้า Core ส่งชื่อล็อกอิน อีเมล เบอร์ เลขบัตร หรือสิทธิ์เฉพาะคนมาเกินสัญญา จะไม่ถึง browser
+export function membersView(body: Record<string, unknown>) {
+  const rbacMode = body.rbacMode === 'rbac' ? 'rbac' : body.rbacMode === 'legacy' ? 'legacy' : 'unknown'
+  const items = Array.isArray(body.items)
+    ? body.items.slice(0, 100).map((value) => {
+      const raw = record_(value)
+      const roles = rbacMode === 'rbac' && Array.isArray(raw.roles)
+        ? raw.roles.slice(0, 50).map((role) => {
+          const r = record_(role)
+          return { roleId: idOrNull(r.roleId), name: safeText(r.name, 100), system: r.system === true }
+        }).filter((role) => role.roleId && role.name)
+        : []
+      return {
+        userId: idOrNull(raw.userId), displayName: safeText(raw.displayName, 120),
+        status: raw.status === 'active' ? 'active' : raw.status === 'disabled' ? 'disabled' : 'unknown',
+        isSuperUser: rbacMode === 'rbac' && raw.isSuperUser === true, roles,
+        ...(rbacMode === 'legacy' ? { legacyAdmin: raw.legacyAdmin === true } : {}),
+      }
+    }).filter((item) => item.userId)
+    : []
+  const cursor = body.nextCursor
+  const nextCursor = typeof cursor === 'string' && cursor.length <= 512 && /^[A-Za-z0-9_-]+$/.test(cursor) ? cursor : null
+  return { rbacMode, items, nextCursor }
+}
+
+export async function tenantMembers(ctx: Context, tenantId: string, params: URLSearchParams) {
+  const id = validUuid(tenantId, 'บริษัท')
+  const cursor = params.get('cursor') ?? ''
+  if (cursor.length > 512 || /[^A-Za-z0-9_-]/.test(cursor)) throw new HttpError('cursor ไม่ถูกต้อง')
+  const result = await viaCore(() => client(ctx).listMembers({ sessionToken: ctx.token }, id, { cursor: cursor || undefined, limit: 50 }))
+  if (result.status !== 200) coreFailure(result)
+  return membersView(result.body)
 }
 
 function coreFailure(result: CoreResult): never {
@@ -147,6 +190,19 @@ function summary(row: DraftRow) {
   return row.operation === 'create_tenant'
     ? { companyName: p.companyName, vatRate: p.vatRate, taxIdProvided: typeof p.taxId === 'string', initialSuperUserId: p.initialSuperUserId }
     : { action: p.action, userId: p.userId, expectedRbacRevision: p.expectedRbacRevision }
+}
+
+// RBAC-204 (ข้อค้างจาก E2E RBAC-203d) ข้อมูลที่ผู้อนุมัติต้องใช้กับ scripts/provision-approval.ts ของ Core ให้ digest ตรงกับที่ Service ส่ง:
+// Idempotency-Key, ผู้ขอ (staff id ของ Service), บริษัท (ถ้ามี) และ body ครบทุกฟิลด์ตามลำดับสัญญา (taxId ที่ไม่ระบุ = null ซึ่ง Core normalize เหมือนไม่ส่ง)
+// ไม่เขียนค่าเหล่านี้ลง log หรือ audit ผู้ให้บริการ ส่งให้เฉพาะ owner ผ่าน GET รายละเอียดร่างตัวเดียว และเฉพาะร่างที่ยังรออนุมัติ
+// (รายการร่าง/ผลสร้างร่าง/ผลส่งยังไม่มีเลขภาษีเหมือนเดิม)
+const createFields = ['companyName', 'taxId', 'vatRate', 'initialSuperUserId', 'confirmationRef', 'reason', 'approvalId'] as const
+const superUserFields = ['action', 'userId', 'expectedRbacRevision', 'confirmationRef', 'reason', 'approvalId'] as const
+
+export function approverHandoff(row: DraftRow) {
+  const fields = row.operation === 'create_tenant' ? createFields : superUserFields
+  const body = Object.fromEntries(fields.map((field) => [field, row.payload[field] ?? null]))
+  return { idempotencyKey: row.idempotency_key, requesterStaffId: row.requested_by, tenantId: row.tenant_id, body }
 }
 
 export function publicDraft(row: DraftRow) {
@@ -232,7 +288,8 @@ export async function draftDetail(ctx: Context, id: string) {
     `SELECT id, action, outcome, http_status, core_request_id, attempt_id, staff_name, detail, created_at
      FROM dooldoo_service.provision_audit WHERE draft_id = $1 ORDER BY id`, [draft.id],
   )
-  return { draft: publicDraft(draft), timeline: timeline.rows }
+  const handoff = ['drafted', 'approved'].includes(draft.status) ? approverHandoff(draft) : null
+  return { draft: publicDraft(draft), timeline: timeline.rows, handoff }
 }
 
 export async function auditTimeline(ctx: Context, params: URLSearchParams) {
@@ -321,8 +378,9 @@ export async function checkApproval(ctx: Context, id: string) {
   if (!['drafted', 'approved'].includes(draft.status)) throw new HttpError('ร่างนี้ไม่ต้องตรวจสถานะอนุมัติแล้ว', 409)
   const result = await viaCore(() => client(ctx).getApproval({ sessionToken: ctx.token }, draft.approval_id))
   const state = result.status === 200 ? safeText(result.body.status, 30) : ''
+  // voided = Core ปิด approval เพราะปฏิเสธคำขอแบบ final (RBAC-204) ส่งซ้ำไม่ได้แล้ว
   const next: DraftStatus | undefined = state === 'approved' ? 'approved' : state === 'pending' ? 'drafted'
-    : state === 'rejected' || state === 'revoked' ? 'rejected' : state === 'expired' ? 'expired' : undefined
+    : state === 'rejected' || state === 'revoked' ? 'rejected' : state === 'expired' ? 'expired' : state === 'voided' ? 'failed' : undefined
   return ctx.db.transaction(async (tx) => {
     const current = await loadDraft(tx, id, true)
     if (['drafted', 'approved'].includes(current.status) && next) {
@@ -461,6 +519,12 @@ export const provisionEnvNames = Object.values(coreEnvNames)
 
 // เส้นทาง GET /api/provision/* คืน undefined เมื่อไม่ใช่เส้นทางที่รู้จัก
 export async function provisionGet(ctx: Context, path: string, params: URLSearchParams) {
+  // RBAC-204 อ่านอย่างเดียว: owner และ staff (เส้นทางอื่นของ provisioning เฉพาะ owner)
+  const members = /^\/api\/provision\/tenants\/([^/]+)\/members$/.exec(path)
+  if (members) {
+    requireProvisionReader(ctx.staff)
+    return tenantMembers(ctx, members[1], params)
+  }
   requireProvisionOwner(ctx.staff)
   if (path === '/api/provision/status') return coreStatus(ctx.core)
   if (path === '/api/provision/tenants') return listTenants(ctx, params)

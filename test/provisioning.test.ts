@@ -19,7 +19,8 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
   const client = await pool.connect()
   const pki = testPki()
   let ownerToken = ''
-  const stub = await startCoreStub({ key: pki.server.key, cert: pki.server.cert, ca: pki.ca }, (token) => token === ownerToken)
+  let employeeToken = ''
+  const stub = await startCoreStub({ key: pki.server.key, cert: pki.server.cert, ca: pki.ca }, (token) => token === ownerToken || (!!employeeToken && token === employeeToken))
   const servers: Server[] = []
   t.after(async () => {
     try {
@@ -130,6 +131,45 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
     await api('/provision/drafts', 403, draftBody(), owner, { Origin: 'https://example.invalid' })
   })
 
+  await t.test('RBAC-204 รายชื่อผู้ใช้ในบริษัท: owner และ staff อ่านได้ ผ่าน allowlist ไม่มีทางเขียน', async () => {
+    const superId = randomUUID()
+    stub.members.set(rbacTenant.tenantId, {
+      rbacMode: 'rbac',
+      items: [
+        { userId: superId, displayName: 'คุณผู้ดูแล', status: 'active', isSuperUser: true, username: 'login-leak', email: 'leak@example.invalid', roles: [{ roleId: randomUUID(), name: 'Super User', system: true }] },
+        { userId: randomUUID(), displayName: 'คุณพนักงาน', status: 'active', isSuperUser: false, roles: [], overrides: [{ scope: 'group:sales' }] },
+      ],
+    })
+    stub.members.set(legacy.tenantId, { rbacMode: 'legacy', items: [{ userId: randomUUID(), displayName: 'คุณเดิม', status: 'active', isSuperUser: false, roles: [], legacyAdmin: true }] })
+    const before = stub.seen.length
+    const view = (await api(`/provision/tenants/${rbacTenant.tenantId}/members`, 200, undefined, owner)).payload
+    assert.deepEqual(Object.keys(view).sort(), ['items', 'nextCursor', 'rbacMode'])
+    assert.equal(view.items[0].userId, superId)
+    assert.equal(view.items[0].isSuperUser, true)
+    assert.ok(!/login-leak|example\.invalid|group:sales/.test(JSON.stringify(view)), 'ส่งต่อ browser เฉพาะ allowlist')
+    const seen = stub.seen.at(-1)!
+    assert.equal(seen.path, `/internal/v1/tenants/${rbacTenant.tenantId}/members?limit=50`)
+    assert.equal(seen.headers['x-service-session'], ownerToken)
+    // staff อ่านได้ (Core ตรวจ session ของ staff เองและให้เฉพาะเส้นทางนี้) แต่ส่วนอื่นของ provisioning ยังเฉพาะ owner
+    employeeToken = employee.cookie.split('=')[1]
+    const staffView = (await api(`/provision/tenants/${legacy.tenantId}/members`, 200, undefined, employee)).payload
+    assert.equal(staffView.rbacMode, 'legacy')
+    assert.deepEqual(staffView.items[0].roles, [])
+    assert.equal(staffView.items[0].legacyAdmin, true)
+    await api(`/provision/tenants/${legacy.tenantId}`, 403, undefined, employee)
+    await api(`/provision/tenants/${randomUUID()}/members`, 404, undefined, owner)
+    await api('/provision/tenants/not-a-uuid/members', 400, undefined, owner)
+    await api(`/provision/tenants/${legacy.tenantId}/members?cursor=a%20b`, 400, undefined, owner)
+    await api(`/provision/tenants/${legacy.tenantId}/members`, 401)
+    // ไม่มีเส้นทางเขียน: POST ไปที่ members ได้ 404 และไม่ถึง Core
+    const sent = stub.seen.length
+    await api(`/provision/tenants/${legacy.tenantId}/members`, 404, { userId: randomUUID(), role: 'super_user' }, owner)
+    await api(`/provision/tenants/${legacy.tenantId}/members`, 403, { userId: randomUUID() }, employee)
+    assert.equal(stub.seen.length, sent)
+    assert.ok(stub.seen.slice(before).every((request) => request.method === 'GET'))
+    await asDisabled(`/provision/tenants/${legacy.tenantId}/members`, 503, undefined, ownerOnDisabled)
+  })
+
   await t.test('รายชื่อบริษัทมีค้นหา และรายละเอียดแสดงโหมด RBAC กับจำนวน Super User จาก Core', async () => {
     const all = (await api('/provision/tenants', 200, undefined, owner)).payload
     assert.ok(all.items.length >= 2)
@@ -209,7 +249,17 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
       confirmationRef: randomUUID(), reason: 'สร้างบริษัทลูกค้าสังเคราะห์',
     }, owner)).payload
     assert.equal(draft.summary.taxIdProvided, true)
-    assert.ok(!JSON.stringify(draft).includes('0105500000000'), 'เลขภาษีต้องไม่ถูกส่งกลับไปที่หน้าจอ')
+    assert.ok(!JSON.stringify(draft).includes('0105500000000'), 'เลขภาษีต้องไม่ถูกส่งกลับในผลสร้างร่าง')
+    assert.ok(!JSON.stringify((await api('/provision/drafts', 200, undefined, owner)).payload).includes('0105500000000'), 'รายการร่างไม่มีเลขภาษี')
+    // RBAC-204 ข้อ 5: กล่องรายละเอียดสำหรับผู้อนุมัติต้องมี key และ body ครบ (รวมเลขภาษี) ให้เครื่องมืออนุมัติของ Core คำนวณ digest ตรง
+    const forApprover = (await api(`/provision/drafts/${draft.id}`, 200, undefined, owner)).payload.handoff
+    assert.equal(forApprover.idempotencyKey, draft.idempotencyKey)
+    assert.equal(forApprover.tenantId, null)
+    assert.match(forApprover.requesterStaffId, /^[0-9a-f-]{36}$/)
+    assert.deepEqual(Object.keys(forApprover.body), ['companyName', 'taxId', 'vatRate', 'initialSuperUserId', 'confirmationRef', 'reason', 'approvalId'])
+    assert.equal(forApprover.body.taxId, '0105500000000')
+    assert.equal(forApprover.body.vatRate, '7.00')
+    assert.equal(forApprover.body.approvalId, draft.approvalId)
     approve(draft)
     const before = stub.tenants.size
     stub.control.dropNextResponse = true

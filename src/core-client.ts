@@ -130,6 +130,14 @@ export class CoreClient {
     return this.#send('tenants.get', 'GET', `/tenants/${this.#uuid(tenantId)}`, call)
   }
 
+  // RBAC-204 รายชื่อผู้ใช้ในบริษัท อ่านอย่างเดียว (owner และ staff)
+  async listMembers(call: CoreCall, tenantId: string, query: { cursor?: string, limit?: number } = {}) {
+    const params = new URLSearchParams()
+    if (query.cursor) params.set('cursor', query.cursor)
+    if (query.limit) params.set('limit', String(query.limit))
+    return this.#send('tenants.members', 'GET', `/tenants/${this.#uuid(tenantId)}/members` + (params.size ? `?${params}` : ''), call)
+  }
+
   // ส่วนเสริมนอก RBAC-10: อ่านสถานะอนุมัติ (อ่านอย่างเดียว) ถ้า Core ไม่รองรับจะได้ 404 และหน้าจอแสดงว่าไม่ทราบสถานะ
   async getApproval(call: CoreCall, approvalId: string) {
     return this.#send('approvals.get', 'GET', `/approvals/${this.#uuid(approvalId)}`, call)
