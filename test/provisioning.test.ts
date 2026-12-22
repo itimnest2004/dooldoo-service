@@ -272,6 +272,13 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
     await client.query('ROLLBACK TO SAVEPOINT guard')
     await assert.rejects(db.query(`DELETE FROM dooldoo_service.provision_audit`), /เพิ่มอย่างเดียว/)
     await client.query('ROLLBACK TO SAVEPOINT guard')
+    // RBAC-11 M-5: TRUNCATE ข้าม trigger ระดับแถว และ audit เดิมของคอนโซลต้อง append-only ด้วย
+    await assert.rejects(db.query(`TRUNCATE dooldoo_service.provision_audit CASCADE`), /เพิ่มอย่างเดียว/)
+    await client.query('ROLLBACK TO SAVEPOINT guard')
+    await assert.rejects(db.query(`UPDATE dooldoo_service.audit SET action = 'x'`), /เพิ่มอย่างเดียว/)
+    await client.query('ROLLBACK TO SAVEPOINT guard')
+    await assert.rejects(db.query(`DELETE FROM dooldoo_service.audit WHERE created_at > now() - interval '1 day'`), /เพิ่มอย่างเดียว/)
+    await client.query('ROLLBACK TO SAVEPOINT guard')
     const rows = (await db.query(`SELECT count(*)::int AS n FROM dooldoo_service.provision_audit`)).rows[0].n
     assert.equal(rows, audit.length)
   })

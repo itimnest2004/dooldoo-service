@@ -76,18 +76,31 @@ CREATE TABLE IF NOT EXISTS dooldoo_service.provision_audit (
 CREATE INDEX IF NOT EXISTS service_provision_audit_draft ON dooldoo_service.provision_audit (draft_id, id);
 CREATE INDEX IF NOT EXISTS service_provision_audit_created ON dooldoo_service.provision_audit (created_at DESC);
 
--- append-only: แก้ไม่ได้เลย ลบได้เฉพาะแถวที่พ้นอายุเก็บ 365 วัน
+-- append-only: แก้ไม่ได้เลย ลบได้เฉพาะแถวที่พ้นอายุเก็บ 365 วัน และห้าม TRUNCATE (trigger ระดับแถวไม่ครอบคลุม TRUNCATE)
+-- ใช้กับทั้ง audit เดิมของคอนโซลและ provision_audit
 CREATE OR REPLACE FUNCTION dooldoo_service.provision_audit_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_OP = 'DELETE' AND OLD.created_at <= now() - interval '365 days' THEN
-    RETURN OLD;
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.created_at <= now() - interval '365 days' THEN
+      RETURN OLD;
+    END IF;
   END IF;
-  RAISE EXCEPTION 'provision_audit เป็นแบบเพิ่มอย่างเดียว';
+  RAISE EXCEPTION '% เป็นแบบเพิ่มอย่างเดียว', TG_TABLE_NAME;
 END
 $$;
 DROP TRIGGER IF EXISTS provision_audit_append_only ON dooldoo_service.provision_audit;
 CREATE TRIGGER provision_audit_append_only BEFORE UPDATE OR DELETE ON dooldoo_service.provision_audit
   FOR EACH ROW EXECUTE FUNCTION dooldoo_service.provision_audit_guard();
+DROP TRIGGER IF EXISTS provision_audit_no_truncate ON dooldoo_service.provision_audit;
+CREATE TRIGGER provision_audit_no_truncate BEFORE TRUNCATE ON dooldoo_service.provision_audit
+  FOR EACH STATEMENT EXECUTE FUNCTION dooldoo_service.provision_audit_guard();
+DROP TRIGGER IF EXISTS audit_append_only ON dooldoo_service.audit;
+CREATE TRIGGER audit_append_only BEFORE UPDATE OR DELETE ON dooldoo_service.audit
+  FOR EACH ROW EXECUTE FUNCTION dooldoo_service.provision_audit_guard();
+DROP TRIGGER IF EXISTS audit_no_truncate ON dooldoo_service.audit;
+CREATE TRIGGER audit_no_truncate BEFORE TRUNCATE ON dooldoo_service.audit
+  FOR EACH STATEMENT EXECUTE FUNCTION dooldoo_service.provision_audit_guard();
+-- หมายเหตุ: trigger กันได้เฉพาะ role ที่ไม่ใช่เจ้าของตาราง ต้องแยก migration owner ออกจาก runtime role (ดู RBAC-11 ข้อ M-5)
 
 REVOKE ALL ON ALL TABLES IN SCHEMA dooldoo_service FROM PUBLIC;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA dooldoo_service FROM PUBLIC;

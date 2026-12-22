@@ -142,3 +142,31 @@ test('ไม่ตั้ง env หรือ URL ไม่ปลอดภัย 
     pki.cleanup()
   }
 })
+
+test('RBAC-11 M-1: เส้นตายรวมตัดคำขอแม้ Core ส่งข้อมูลทีละน้อย (timeout ของ socket เป็นแบบ idle)', async () => {
+  const { createServer } = await import('node:https')
+  const { once } = await import('node:events')
+  const pki = testPki()
+  const timers: NodeJS.Timeout[] = []
+  const server = createServer({ key: pki.server.key, cert: pki.server.cert, ca: pki.ca, requestCert: true, rejectUnauthorized: true }, (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.write('{"items":[')
+    timers.push(setInterval(() => res.write(' '), 100)) // ทุก 100ms ไม่เคยเงียบเกิน idle timeout
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address() as import('node:net').AddressInfo
+  try {
+    const setup = coreFromEnv({
+      [coreEnvNames.url]: `https://127.0.0.1:${port}`, [coreEnvNames.cert]: pki.paths.cert, [coreEnvNames.key]: pki.paths.key, [coreEnvNames.ca]: pki.paths.ca,
+    }, () => {})
+    const started = Date.now()
+    await assert.rejects(setup.client!.listTenants({ sessionToken: session, timeoutMs: 600 }), (e: unknown) => e instanceof CoreTransportError && e.code === 'TIMEOUT')
+    assert.ok(Date.now() - started < 3000)
+  } finally {
+    for (const timer of timers) clearInterval(timer)
+    server.closeAllConnections()
+    server.close()
+    pki.cleanup()
+  }
+})

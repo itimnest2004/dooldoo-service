@@ -16,6 +16,16 @@ const basePath = '/internal/v1'
 const maxResponse = 1024 * 1024
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const loopback = new Set(['127.0.0.1', '[::1]', 'localhost'])
+const requestIdPattern = /^[\w.:-]{1,80}$/
+const codePattern = /^[A-Z0-9_]{1,60}$/
+
+// ค่าจาก Core ที่จะเข้า log/DB/หน้าจอ ต้องเป็นรูปแบบคงที่ กัน log injection (ขึ้นบรรทัดใหม่/อักขระควบคุม)
+export function safeRequestId(value: unknown) {
+  return typeof value === 'string' && requestIdPattern.test(value) ? value : undefined
+}
+export function safeCode(value: unknown) {
+  return typeof value === 'string' && codePattern.test(value) ? value : undefined
+}
 
 export type CoreLog = (entry: { operation: string, status?: number, code?: string, requestId?: string, ms: number }) => void
 export type CoreResult = {
@@ -164,11 +174,19 @@ export class CoreClient {
       }
       if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey
       const { url, servername } = this.#options
+      const limit = call.timeoutMs ?? 20_000
       const options: RequestOptions = {
         agent, method, headers, hostname: url.hostname.replace(/^\[|\]$/g, ''), port: url.port || 443,
-        path: basePath + path, timeout: call.timeoutMs ?? 20_000, ...(servername ? { servername } : {}),
+        path: basePath + path, timeout: limit, ...(servername ? { servername } : {}),
       }
-      result = await new Promise<CoreResult>((resolve, reject) => {
+      result = await new Promise<CoreResult>((settle, fail) => {
+        // timeout ของ socket เป็นแบบ idle จึงตั้งเส้นตายรวมแยก (130/20 วินาที) กัน Core ส่งข้อมูลทีละน้อยจนค้างเกินกำหนด
+        const deadline = setTimeout(() => {
+          req.destroy()
+          reject(new CoreTransportError('TIMEOUT', 'Core ตอบช้าเกินกำหนด'))
+        }, limit)
+        const resolve = (value: CoreResult) => { clearTimeout(deadline); settle(value) }
+        const reject = (err: CoreTransportError) => { clearTimeout(deadline); fail(err) }
         const req = request(options, (res) => {
           const chunks: Buffer[] = []
           let size = 0
@@ -189,7 +207,7 @@ export class CoreClient {
               const record = parsed as Record<string, unknown>
               resolve({
                 status: res.statusCode ?? 0, body: record, replay: res.headers['idempotent-replay'] === 'true',
-                requestId: typeof record.requestId === 'string' ? record.requestId.slice(0, 80) : undefined,
+                requestId: safeRequestId(record.requestId),
               })
             } catch {
               reject(new CoreTransportError('BAD_RESPONSE', 'คำตอบจาก Core ไม่ถูกต้อง'))
@@ -208,7 +226,7 @@ export class CoreClient {
       failure = err instanceof CoreTransportError ? err.code : 'NETWORK'
       throw err instanceof CoreTransportError ? err : new CoreTransportError('NETWORK', 'เชื่อมต่อ Core ไม่ได้')
     } finally {
-      const code = failure ?? (typeof result?.body.code === 'string' ? result.body.code.slice(0, 60) : undefined)
+      const code = failure ?? safeCode(result?.body.code)
       log({ operation, status: result?.status, code, requestId: result?.requestId, ms: Date.now() - started })
     }
   }

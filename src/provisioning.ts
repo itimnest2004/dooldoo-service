@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Staff } from './auth.ts'
 import {
-  CoreTransportError, coreEnvNames, notConnectedMessage, type CoreClient, type CoreResult,
+  CoreTransportError, coreEnvNames, notConnectedMessage, safeCode, type CoreClient, type CoreResult,
 } from './core-client.ts'
 import type { Database, Queryable } from './db.ts'
 import { HttpError, requiredText, uuid } from './input.ts'
@@ -62,9 +62,39 @@ function safeText(value: unknown, max = 300) {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : ''
 }
 
+const uuidText = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const idOrNull = (value: unknown) => typeof value === 'string' && uuidText.test(value) ? value.toLowerCase() : null
+const countOrNull = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null
+
+// คืนข้อมูลบริษัทจาก Core ให้ browser เฉพาะฟิลด์ตาม TenantSummary ของ RBAC-10 (ไม่ส่งต่อ body ของ Core ทั้งชุด)
+// กันกรณี Core ส่ง schema เลขภาษี หรือข้อมูลผู้ใช้เกินสัญญามาโดยไม่ตั้งใจ
+export function tenantSummaryView(value: unknown) {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  const ent = raw.entitlements && typeof raw.entitlements === 'object' ? raw.entitlements as Record<string, unknown> : {}
+  return {
+    tenantId: idOrNull(raw.tenantId), tenantCode: safeText(raw.tenantCode, 40), companyName: safeText(raw.companyName, 200),
+    status: raw.status === 'suspended' ? 'suspended' : raw.status === 'active' ? 'active' : 'unknown',
+    entitlements: { hr: ent.hr === true, payroll: ent.payroll === true, transportation: ent.transportation === true },
+  }
+}
+
+export function tenantDetailView(body: Record<string, unknown>) {
+  // ส่วนเสริมนอกสัญญา: superUsers แสดงได้เฉพาะ userId (UUID) และชื่อที่แสดง
+  const superUsers = Array.isArray(body.superUsers)
+    ? body.superUsers.slice(0, 100).map((user) => {
+      const raw = user && typeof user === 'object' ? user as Record<string, unknown> : {}
+      return { userId: idOrNull(raw.userId), displayName: safeText(raw.displayName, 120) || undefined }
+    }).filter((user) => user.userId)
+    : undefined
+  return {
+    tenant: tenantSummaryView(body.tenant), rbacMode: body.rbacMode === 'rbac' ? 'rbac' : body.rbacMode === 'legacy' ? 'legacy' : 'unknown',
+    rbacRevision: countOrNull(body.rbacRevision), activeSuperUserCount: countOrNull(body.activeSuperUserCount), superUsers,
+  }
+}
+
 function coreFailure(result: CoreResult): never {
   const message = safeText(result.body.error) || 'Core ปฏิเสธคำขอ'
-  const code = safeText(result.body.code, 60)
+  const code = safeCode(result.body.code)
   throw new HttpError(code ? `${message} (${code})` : message, result.status === 404 ? 404 : 502)
 }
 
@@ -96,6 +126,14 @@ function validUuid(value: unknown, label: string) {
   } catch {
     throw new HttpError(`${label}ต้องเป็นรหัส UUID`)
   }
+}
+
+// รับเฉพาะจำนวนเต็มไม่ติดลบ หรือสตริงตัวเลขล้วน (กัน Number('') = 0, Number(true) = 1)
+export function rbacRevision(value: unknown) {
+  const ok = typeof value === 'number' ? Number.isSafeInteger(value) && value >= 0
+    : typeof value === 'string' && /^\d{1,15}$/.test(value.trim())
+  if (!ok) throw new HttpError('revision ของ RBAC ไม่ถูกต้อง')
+  return Number(value)
 }
 
 function vatRate(value: unknown) {
@@ -164,10 +202,12 @@ export async function listTenants(ctx: Context, params: URLSearchParams) {
   if (cursor.length > 512) throw new HttpError('cursor ไม่ถูกต้อง')
   const result = await viaCore(() => client(ctx).listTenants({ sessionToken: ctx.token }, { q: q || undefined, cursor: cursor || undefined, limit: 50 }))
   if (result.status !== 200) coreFailure(result)
-  return { items: Array.isArray(result.body.items) ? result.body.items : [], nextCursor: typeof result.body.nextCursor === 'string' ? result.body.nextCursor : null }
+  const items = Array.isArray(result.body.items) ? result.body.items.slice(0, 100).map(tenantSummaryView).filter((item) => item.tenantId) : []
+  const next = typeof result.body.nextCursor === 'string' && result.body.nextCursor.length <= 512 && !/[\u0000-\u001f\u007f]/.test(result.body.nextCursor) ? result.body.nextCursor : null
+  return { items, nextCursor: next }
 }
 
-export async function tenantDetail(ctx: Context, tenantId: string): Promise<Record<string, unknown>> {
+export async function tenantDetail(ctx: Context, tenantId: string) {
   const id = validUuid(tenantId, 'บริษัท')
   const result = await viaCore(() => client(ctx).getTenant({ sessionToken: ctx.token }, id))
   if (result.status !== 200) coreFailure(result)
@@ -175,9 +215,8 @@ export async function tenantDetail(ctx: Context, tenantId: string): Promise<Reco
   const { rows } = await ctx.db.query<DraftRow>(
     `SELECT * FROM dooldoo_service.provision_draft WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 50`, [id],
   )
-  // สัญญา RBAC-10 คืนเพียงจำนวน Super User ถ้า Core ส่ง superUsers เพิ่มจะแสดงด้วย
-  const superUsers = Array.isArray(result.body.superUsers) ? result.body.superUsers.slice(0, 100) : undefined
-  return { ...result.body, superUsers, drafts: rows.map(publicDraft) }
+  // สัญญา RBAC-10 คืนเพียงจำนวน Super User ถ้า Core ส่ง superUsers เพิ่มจะแสดงด้วย (ผ่าน allowlist)
+  return { ...tenantDetailView(result.body), drafts: rows.map(publicDraft) }
 }
 
 export async function listDrafts(ctx: Context) {
@@ -236,6 +275,7 @@ export async function createDraft(ctx: Context, body: Record<string, unknown>) {
     client(ctx)
     const companyName = requiredText(body.companyName, 'ชื่อบริษัท', 200)
     if (/[\u0000-\u001f\u007f]/.test(companyName)) throw new HttpError('ชื่อบริษัทมีอักขระที่ไม่อนุญาต')
+    if (body.taxId !== undefined && body.taxId !== null && typeof body.taxId !== 'string') throw new HttpError('เลขภาษีต้องเป็นตัวเลข 13 หลัก')
     const taxId = typeof body.taxId === 'string' ? body.taxId.trim() : ''
     if (taxId && !/^\d{13}$/.test(taxId)) throw new HttpError('เลขภาษีต้องเป็นตัวเลข 13 หลัก')
     const payload = {
@@ -248,9 +288,8 @@ export async function createDraft(ctx: Context, body: Record<string, unknown>) {
   if (operation === 'assign_super_user' || operation === 'revoke_super_user') {
     const tenantId = validUuid(body.tenantId, 'บริษัท')
     const detail = await tenantDetail(ctx, tenantId)
-    const tenant = detail.tenant as Record<string, unknown> | undefined
-    const revision = Number(body.expectedRbacRevision)
-    if (!Number.isInteger(revision) || revision < 0) throw new HttpError('revision ของ RBAC ไม่ถูกต้อง')
+    const tenant = detail.tenant
+    const revision = rbacRevision(body.expectedRbacRevision)
     if (operation === 'revoke_super_user' && detail.rbacMode !== 'rbac') {
       throw new HttpError('บริษัทยังอยู่ในโหมด legacy ถอน Super User ไม่ได้ การแต่งตั้งครั้งแรกเป็นขั้น cutover', 409)
     }
@@ -258,7 +297,7 @@ export async function createDraft(ctx: Context, body: Record<string, unknown>) {
       action: operation === 'assign_super_user' ? 'assign' : 'revoke', userId: validUuid(body.userId, 'บัญชี Core ของผู้ใช้'),
       expectedRbacRevision: revision, confirmationRef, reason, approvalId,
     }
-    return insertDraft(ctx, { operation, tenantId, label: safeText(tenant?.companyName, 200) || tenantId, payload, approvalId, idempotencyKey }, confirmationRef, reason)
+    return insertDraft(ctx, { operation, tenantId, label: tenant.companyName || tenantId, payload, approvalId, idempotencyKey }, confirmationRef, reason)
   }
   throw new HttpError('ไม่รู้จักประเภทคำขอ')
 }
@@ -309,8 +348,14 @@ const definitive: Record<string, string> = {
   CUTOVER_NOT_READY: 'บริษัทยังไม่ผ่านเกณฑ์ cutover (shadow diff และการรับรองจากเจ้าของบริษัท) จึงยังอยู่ในโหมด legacy',
 }
 
-function classify(result: CoreResult, hadSent: boolean): Outcome {
-  const code = safeText(result.body.code, 60)
+// รหัสที่ Core ตอบหลังตรวจ ledger แล้ว จึงยืนยันได้ว่ารายการนี้ไม่ถูก commit (Core คืน replay ก่อนตรวจ business state)
+const finalCodes = new Set([
+  'IDEMPOTENCY_CONFLICT', 'STALE_RBAC_REVISION', 'LAST_SUPER_USER', 'STATE_CONFLICT', 'TARGET_NOT_ELIGIBLE', 'CUTOVER_NOT_READY',
+  'INVALID_REQUEST', 'BODY_TOO_LARGE', 'UNSUPPORTED_MEDIA_TYPE',
+])
+
+export function classify(result: CoreResult, hadSent: boolean): Outcome {
+  const code = safeCode(result.body.code) ?? ''
   const message = safeText(result.body.error)
   const { status } = result
   if (status === 200 || status === 201) return { status: 'executed', ok: true, sent: true }
@@ -318,6 +363,14 @@ function classify(result: CoreResult, hadSent: boolean): Outcome {
   if (status === 401 || status === 403) return { status: hadSent ? 'unconfirmed' : 'drafted', ok: false, sent: hadSent, code, message: message || 'Core ไม่อนุญาตคำขอนี้', resend: true }
   if (code === 'REQUEST_IN_PROGRESS' || status === 429 || status === 503 || status >= 500) {
     return { status: 'unconfirmed', ok: false, sent: true, code: code || `HTTP_${status}`, message: message || 'Core ยังไม่พร้อม กรุณาลองส่งซ้ำด้วยคีย์เดิม', resend: true }
+  }
+  // เคยส่งแล้ว (อาจ commit ไปแล้วแต่ผลตอบหาย) และรหัสไม่ยืนยันว่าไม่ได้ทำ เช่น 404 เพราะ Core ปิด flag หรือพ้นช่วง replay
+  // ห้ามปิดเป็น failed เพราะจะชวนให้สร้างร่างใหม่และสร้างบริษัทซ้ำ ให้คงไว้เป็น unconfirmed เพื่อตรวจ ledger
+  if (hadSent && !finalCodes.has(code)) {
+    return {
+      status: 'unconfirmed', ok: false, sent: true, code: code || `HTTP_${status}`,
+      message: definitive[code] ?? 'Core ไม่ยืนยันผลของรายการที่เคยส่งแล้ว ตรวจ ledger ที่ Core ก่อนสร้างรายการใหม่', resend: code !== 'REPLAY_WINDOW_EXPIRED',
+    }
   }
   return { status: 'failed', ok: false, sent: true, code: code || `HTTP_${status}`, message: definitive[code] ?? (message || 'Core ปฏิเสธคำขอ') }
 }
@@ -381,17 +434,23 @@ export async function submitDraft(ctx: Context, id: string, body: Record<string,
         ? { status: draft.maybe_sent ? 'unconfirmed' : 'drafted', ok: false, sent: draft.maybe_sent, code: 'CONFIG', message: notConnectedMessage, resend: true }
         : { status: 'unconfirmed', ok: false, sent: true, code: transport?.code ?? 'NETWORK', message: transport?.code === 'TIMEOUT' ? 'Core ตอบช้า ผลยังไม่ชัดเจน ให้ลองส่งซ้ำด้วยคีย์เดิมเพื่อตรวจผล' : 'เชื่อมต่อ Core ไม่ได้ ให้ลองส่งซ้ำด้วยคีย์เดิม', resend: true }
     const executed = outcome.ok && result ? resultFields(result.body) : null
-    const tenantId = executed && typeof executed.tenantId === 'string' && /^[0-9a-f-]{36}$/i.test(executed.tenantId) ? executed.tenantId : draft.tenant_id
-    await tx.query(
+    const tenantId = executed && idOrNull(executed.tenantId) ? idOrNull(executed.tenantId) : draft.tenant_id
+    // เขียนผลเฉพาะเมื่อยังเป็น attempt ล่าสุดและไม่ทับผล executed กันผลของ attempt เก่าที่มาช้าทับผลใหม่
+    // ผลที่ executed ชนะเสมอ ส่วน maybe_sent ตั้งเป็น true ได้อย่างเดียว
+    const updated = await tx.query(
       `UPDATE dooldoo_service.provision_draft
-       SET status = $2, maybe_sent = $3, tenant_id = $4, core_request_id = COALESCE($5, core_request_id), result = COALESCE($6, result),
-           last_error_code = $7, last_error_message = $8, updated_at = now()
-       WHERE id = $1`,
-      [draft.id, outcome.status, draft.maybe_sent || outcome.sent, tenantId, result?.requestId ?? null, executed ? JSON.stringify(executed) : null,
-        outcome.ok ? null : outcome.code ?? null, outcome.ok ? null : outcome.message ?? null],
+       SET status = CASE WHEN $2 = 'executed' OR (last_attempt_id = $9 AND status <> 'executed') THEN $2 ELSE status END,
+           maybe_sent = maybe_sent OR $3, tenant_id = COALESCE($4, tenant_id), core_request_id = COALESCE($5, core_request_id), result = COALESCE($6, result),
+           last_error_code = CASE WHEN $2 = 'executed' THEN NULL WHEN last_attempt_id = $9 AND status <> 'executed' THEN $7 ELSE last_error_code END,
+           last_error_message = CASE WHEN $2 = 'executed' THEN NULL WHEN last_attempt_id = $9 AND status <> 'executed' THEN $8 ELSE last_error_message END,
+           updated_at = now()
+       WHERE id = $1 RETURNING (last_attempt_id = $9) AS current`,
+      [draft.id, outcome.status, outcome.sent, tenantId, result?.requestId ?? null, executed ? JSON.stringify(executed) : null,
+        outcome.ok ? null : outcome.code ?? null, outcome.ok ? null : outcome.message ?? null, attemptId],
     )
+    const stale = !outcome.ok && !updated.rows[0]?.current
     await record(tx, ctx.staff, {
-      draftId: draft.id, action: outcome.ok ? 'executed' : 'result', tenantId, attemptId, requestId: result?.requestId,
+      draftId: draft.id, action: outcome.ok ? 'executed' : stale ? 'stale_result' : 'result', tenantId, attemptId, requestId: result?.requestId,
       outcome: outcome.status, httpStatus: result?.status, detail: { code: outcome.code ?? null, replay: result?.replay ?? false },
     })
     return { draft: publicDraft(await loadDraft(tx, id)), ok: outcome.ok, message: outcome.ok ? (result?.replay ? 'Core คืนผลเดิมของรายการนี้ (replay)' : 'Core ดำเนินการแล้ว') : outcome.message }
