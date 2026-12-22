@@ -234,10 +234,29 @@ function vatRate(value: unknown) {
   return Number(text).toFixed(2)
 }
 
+// RBAC-902 (RBAC-11 L-5) ล้างเลขภาษีออกจาก payload เมื่อร่างปิด ในคำสั่ง UPDATE เดียวกับที่เปลี่ยนสถานะ ทุกทางที่ปิดร่าง
+// (หมดอายุแบบกวาด/ตอนส่ง, ยกเลิก, เปลี่ยนเป้าหมาย, ผลตรวจอนุมัติ, ผลส่ง executed/failed) เก็บเพียงธง taxIdProvided ไว้แสดงผล
+// ห้ามล้างตอน drafted/approved/submitting/unconfirmed: digest ที่ผู้อนุมัติบันทึกรวม taxId ถ้าล้างแล้วส่งซ้ำจะได้ digest ใหม่ (APPROVAL_REQUIRED)
+export const CLOSED_DRAFT_STATUSES: readonly DraftStatus[] = ['executed', 'cancelled', 'rejected', 'failed', 'expired']
+
+// statusSql = นิพจน์ SQL ของสถานะใหม่ (ไม่ระบุ = คำสั่งนั้นตั้งสถานะปิดเสมอ)
+export function scrubTaxIdSql(statusSql?: string) {
+  const closed = CLOSED_DRAFT_STATUSES.map((status) => `'${status}'`).join(', ')
+  const when = statusSql ? `(${statusSql}) IN (${closed}) AND payload ? 'taxId'` : `payload ? 'taxId'`
+  return `payload = CASE WHEN ${when} THEN (payload - 'taxId') || '{"taxIdProvided": true}'::jsonb ELSE payload END`
+}
+
+// ผลเดียวกับ scrubTaxIdSql สำหรับเทสต์ที่ไม่ใช้ฐานข้อมูล
+export function scrubbedPayload(status: DraftStatus, payload: Record<string, unknown>) {
+  if (!CLOSED_DRAFT_STATUSES.includes(status) || !('taxId' in payload)) return payload
+  const { taxId: _removed, ...rest } = payload
+  return { ...rest, taxIdProvided: true }
+}
+
 function summary(row: DraftRow) {
   const p = row.payload
   return row.operation === 'create_tenant'
-    ? { companyName: p.companyName, vatRate: p.vatRate, taxIdProvided: typeof p.taxId === 'string', initialSuperUserId: p.initialSuperUserId }
+    ? { companyName: p.companyName, vatRate: p.vatRate, taxIdProvided: typeof p.taxId === 'string' || p.taxIdProvided === true, initialSuperUserId: p.initialSuperUserId }
     : { action: p.action, userId: p.userId, expectedRbacRevision: p.expectedRbacRevision }
 }
 
@@ -293,7 +312,7 @@ async function loadDraft(db: Queryable, id: string, lock = false) {
 async function expireStale(ctx: Context) {
   await ctx.db.transaction(async (tx) => {
     const { rows } = await tx.query<{ id: string, tenant_id: string | null }>(
-      `UPDATE dooldoo_service.provision_draft SET status = 'expired', updated_at = now()
+      `UPDATE dooldoo_service.provision_draft SET status = 'expired', ${scrubTaxIdSql()}, updated_at = now()
        WHERE status IN ('drafted', 'approved') AND NOT maybe_sent AND expires_at <= now() RETURNING id, tenant_id`,
     )
     for (const row of rows) await record(tx, ctx.staff, { draftId: row.id, action: 'expired', tenantId: row.tenant_id, outcome: 'expired', detail: { by: 'system' } })
@@ -455,7 +474,7 @@ export async function retargetDraft(ctx: Context, id: string, body: Record<strin
       operation, tenantId: row.tenant_id, label: detail.tenant.companyName || row.tenant_label, payload, approvalId, idempotencyKey: randomUUID(),
       target: targetDetail(member), supersedes: row.id,
     }, confirmationRef, reason)
-    await tx.query(`UPDATE dooldoo_service.provision_draft SET status = 'cancelled', updated_at = now() WHERE id = $1`, [row.id])
+    await tx.query(`UPDATE dooldoo_service.provision_draft SET status = 'cancelled', ${scrubTaxIdSql()}, updated_at = now() WHERE id = $1`, [row.id])
     await record(tx, ctx.staff, {
       draftId: row.id, action: 'superseded', tenantId: row.tenant_id, outcome: 'cancelled',
       detail: { reason, newDraftId: next.id, previousStatus: row.status },
@@ -479,7 +498,7 @@ export async function cancelDraft(ctx: Context, id: string, body: Record<string,
     if (!['drafted', 'approved'].includes(draft.status) || draft.maybe_sent) {
       throw new HttpError('ยกเลิกได้เฉพาะร่างที่ยังไม่เคยส่งไป Core', 409)
     }
-    await tx.query(`UPDATE dooldoo_service.provision_draft SET status = 'cancelled', updated_at = now() WHERE id = $1`, [draft.id])
+    await tx.query(`UPDATE dooldoo_service.provision_draft SET status = 'cancelled', ${scrubTaxIdSql()}, updated_at = now() WHERE id = $1`, [draft.id])
     await record(tx, ctx.staff, { draftId: draft.id, action: 'cancelled', tenantId: draft.tenant_id, outcome: 'cancelled', detail: { reason } })
     return publicDraft(await loadDraft(tx, id))
   })
@@ -497,7 +516,7 @@ export async function checkApproval(ctx: Context, id: string) {
   return ctx.db.transaction(async (tx) => {
     const current = await loadDraft(tx, id, true)
     if (['drafted', 'approved'].includes(current.status) && next) {
-      await tx.query(`UPDATE dooldoo_service.provision_draft SET status = $2, updated_at = now() WHERE id = $1`, [current.id, next])
+      await tx.query(`UPDATE dooldoo_service.provision_draft SET status = $2, ${scrubTaxIdSql('$2::text')}, updated_at = now() WHERE id = $1`, [current.id, next])
     }
     await record(tx, ctx.staff, {
       draftId: current.id, action: 'approval_checked', tenantId: current.tenant_id, requestId: result.requestId,
@@ -551,6 +570,9 @@ function resultFields(body: Record<string, unknown>) {
   return Object.fromEntries(allowed.filter((key) => body[key] !== undefined && typeof body[key] !== 'object').map((key) => [key, body[key]]))
 }
 
+// สถานะใหม่หลังได้ผลจาก Core: executed ชนะเสมอ ผลอื่นเขียนเฉพาะ attempt ล่าสุดที่ยังไม่ executed
+const submitStatusSql = `CASE WHEN $2 = 'executed' OR (last_attempt_id = $9 AND status <> 'executed') THEN $2 ELSE status END`
+
 // ส่งร่างไป Core ด้วย Idempotency-Key เดิมทุกครั้ง ไม่ถือ transaction ฐานข้อมูลระหว่างรอ Core
 export async function submitDraft(ctx: Context, id: string, body: Record<string, unknown>) {
   if (body.confirm !== true) throw new HttpError('กรุณายืนยันก่อนส่งไป Core')
@@ -565,7 +587,7 @@ export async function submitDraft(ctx: Context, id: string, body: Record<string,
     const age = now - new Date(row.created_at).getTime()
     const everSent = row.maybe_sent || row.status === 'submitting'
     if (!everSent && now >= new Date(row.expires_at).getTime()) {
-      await tx.query(`UPDATE dooldoo_service.provision_draft SET status = 'expired', updated_at = now() WHERE id = $1`, [row.id])
+      await tx.query(`UPDATE dooldoo_service.provision_draft SET status = 'expired', ${scrubTaxIdSql()}, updated_at = now() WHERE id = $1`, [row.id])
       await record(tx, ctx.staff, { draftId: row.id, action: 'expired', tenantId: row.tenant_id, outcome: 'expired' })
       throw new HttpError('ร่างหมดอายุแล้ว (24 ชั่วโมง) กรุณาสร้างร่างใหม่และขออนุมัติใหม่', 409)
     }
@@ -610,7 +632,8 @@ export async function submitDraft(ctx: Context, id: string, body: Record<string,
     // ผลที่ executed ชนะเสมอ ส่วน maybe_sent ตั้งเป็น true ได้อย่างเดียว
     const updated = await tx.query(
       `UPDATE dooldoo_service.provision_draft
-       SET status = CASE WHEN $2 = 'executed' OR (last_attempt_id = $9 AND status <> 'executed') THEN $2 ELSE status END,
+       SET status = ${submitStatusSql},
+           ${scrubTaxIdSql(submitStatusSql)},
            maybe_sent = maybe_sent OR $3, tenant_id = COALESCE($4, tenant_id), core_request_id = COALESCE($5, core_request_id), result = COALESCE($6, result),
            last_error_code = CASE WHEN $2 = 'executed' THEN NULL WHEN last_attempt_id = $9 AND status <> 'executed' THEN $7 ELSE last_error_code END,
            last_error_message = CASE WHEN $2 = 'executed' THEN NULL WHEN last_attempt_id = $9 AND status <> 'executed' THEN $8 ELSE last_error_message END,
