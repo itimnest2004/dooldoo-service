@@ -536,12 +536,14 @@ const definitive: Record<string, string> = {
   STATE_CONFLICT: 'สถานะบริษัทขัดกับคำขอนี้',
   TARGET_NOT_ELIGIBLE: 'บัญชีหรือหลักฐานยืนยันของผู้รับสิทธิ์ใช้ไม่ได้',
   CUTOVER_NOT_READY: 'บริษัทยังไม่ผ่านเกณฑ์ cutover (shadow diff และการรับรองจากเจ้าของบริษัท) จึงยังอยู่ในโหมด legacy',
+  // RBAC-901c Core ตรวจผลตรวจคำตัดสินเจ้าของ (cutover gate) ที่ผู้อนุมัติแนบกับ approval เอง ไม่มี/ไม่ตรง/เกิน 24 ชม. = approval ถูกปิด
+  CUTOVER_GATE_MISSING: 'Core ไม่พบผลตรวจคำตัดสินเจ้าของบริษัท (cutover gate) ที่ผ่านและยังไม่หมดอายุคู่กับการอนุมัตินี้ ให้รัน shadow diff ซ้ำ สร้างร่างใหม่และขออนุมัติใหม่พร้อมผลตรวจ',
 }
 
 // รหัสที่ Core ตอบหลังตรวจ ledger แล้ว จึงยืนยันได้ว่ารายการนี้ไม่ถูก commit (Core คืน replay ก่อนตรวจ business state)
 const finalCodes = new Set([
   'IDEMPOTENCY_CONFLICT', 'STALE_RBAC_REVISION', 'LAST_SUPER_USER', 'STATE_CONFLICT', 'TARGET_NOT_ELIGIBLE', 'CUTOVER_NOT_READY',
-  'INVALID_REQUEST', 'BODY_TOO_LARGE', 'UNSUPPORTED_MEDIA_TYPE',
+  'CUTOVER_GATE_MISSING', 'INVALID_REQUEST', 'BODY_TOO_LARGE', 'UNSUPPORTED_MEDIA_TYPE',
 ])
 
 export function classify(result: CoreResult, hadSent: boolean): Outcome {

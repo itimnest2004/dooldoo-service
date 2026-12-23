@@ -93,3 +93,15 @@ test('RBAC-204: Core ปิด approval (voided) แล้วคำตอบซ�
     assert.equal(classify({ status, body: { code }, replay: false }, true).status, 'unconfirmed', code)
   }
 })
+
+test('RBAC-901c: Core ปฏิเสธ 422 CUTOVER_GATE_MISSING (ไม่มีผลตรวจคำตัดสินเจ้าของคู่กับ approval) ปิดร่างเป็น failed ทั้งครั้งแรกและคำตอบซ้ำ', () => {
+  const body = { code: 'CUTOVER_GATE_MISSING', error: 'ไม่มีผลตรวจ' }
+  const first = classify({ status: 422, body, replay: false }, false)
+  const again = classify({ status: 422, body, replay: true }, true)
+  for (const outcome of [first, again]) {
+    assert.equal(outcome.status, 'failed')
+    assert.equal(outcome.code, 'CUTOVER_GATE_MISSING')
+    assert.match(outcome.message ?? '', /ผลตรวจคำตัดสิน/)
+    assert.equal(outcome.resend, undefined, 'ห้ามชวนส่งซ้ำ: approval ถูกปิดแล้ว ต้องขออนุมัติใหม่พร้อมผลตรวจ')
+  }
+})
