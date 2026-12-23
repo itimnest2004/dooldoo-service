@@ -57,8 +57,30 @@ const steps: DraftStatus[][] = [['drafted'], ['approved', 'submitting', 'unconfi
 
 const summaryLabels: Record<string, string> = {
   companyName: 'ชื่อบริษัท', vatRate: 'อัตรา VAT (%)', taxIdProvided: 'ระบุเลขภาษี', initialSuperUserId: 'Super User คนแรก (บัญชี Core)',
-  action: 'การดำเนินการ', userId: 'ผู้ใช้ (บัญชี Core)', expectedRbacRevision: 'revision ที่คาดไว้',
+  action: 'การดำเนินการ', userId: 'ผู้ใช้ (บัญชี Core)', expectedRbacRevision: 'รุ่นข้อมูลสิทธิ์ที่คาดไว้',
 }
+// UI-RBAC #9 รหัสผิดพลาดจาก Core/Service แปลเป็นข้อความไทย รหัสดิบเก็บไว้ในส่วนพับสำหรับตรวจสอบ
+const errorCodeLabel: Record<string, string> = {
+  APPROVAL_REQUIRED: 'ยังไม่ได้รับอนุมัติที่ Core (หรือการอนุมัติหมดอายุ/ถูกถอน)',
+  TARGET_NOT_ELIGIBLE: 'ผู้ใช้เป้าหมายไม่เข้าเกณฑ์แล้ว (เช่น ถูกระงับหรือถอนออกจากบริษัท)',
+  LAST_SUPER_USER: 'ถอนไม่ได้ เพราะต้องเหลือ Super User ที่ใช้งานได้อย่างน้อยหนึ่งคน',
+  STALE_RBAC_REVISION: 'ข้อมูลสิทธิ์ของบริษัทเปลี่ยนไปหลังสร้างร่าง ต้องสร้างร่างใหม่',
+  CUTOVER_NOT_READY: 'บริษัทยังไม่พร้อมสลับใช้ระบบสิทธิ์ใหม่',
+  CUTOVER_GATE_MISSING: 'ยังไม่มีผลเทียบสิทธิ์เก่า-ใหม่หรือการรับรองจากเจ้าของบริษัท',
+  IDEMPOTENCY_CONFLICT: 'คีย์กันส่งซ้ำนี้ถูกใช้กับข้อมูลอื่นแล้ว',
+  REQUEST_IN_PROGRESS: 'Core กำลังดำเนินการคำขอนี้อยู่ ลองตรวจสถานะอีกครั้งภายหลัง',
+  REPLAY_WINDOW_EXPIRED: 'เลยเวลาที่ส่งซ้ำด้วยคีย์เดิมได้แล้ว',
+  STATE_CONFLICT: 'สถานะของร่างหรือบริษัทเปลี่ยนไปแล้ว',
+  INVALID_REQUEST: 'ข้อมูลคำขอไม่ถูกต้อง',
+  TIMEOUT: 'Core ตอบช้าเกินเวลา ผลอาจยังไม่ชัดเจน',
+  NETWORK: 'เชื่อมต่อ Core ไม่ได้',
+  BAD_RESPONSE: 'คำตอบจาก Core ไม่ถูกต้อง',
+  CONFIG: 'ยังตั้งค่าการเชื่อมต่อ Core ไม่ครบ',
+}
+const codeText = (code: string) => errorCodeLabel[code] ?? 'Core ปฏิเสธคำขอ'
+const uuidLike = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+// UI-RBAC #8 บนหน้าจอย่อ UUID เป็น #8 ตัวแรก ค่าเต็มอยู่ในกล่องคัดลอกสำหรับผู้อนุมัติ/ส่วนพับ
+const shortValue = (value: string) => (uuidLike.test(value) ? `#${value.slice(0, 8)}` : value)
 function summaryText(key: string, value: unknown) {
   if (key === 'taxIdProvided') return value ? 'ระบุแล้ว (ไม่แสดงเลข)' : 'ไม่ระบุ'
   if (key === 'action') return value === 'assign' ? 'แต่งตั้ง' : 'ถอน'
@@ -70,7 +92,7 @@ const short = (id: string | null | undefined) => (id ? id.slice(0, 8) : '')
 const when = (value: string) => timestamp.format(new Date(value))
 
 function ModeChip({ mode }: { mode: 'legacy' | 'rbac' }) {
-  return mode === 'rbac' ? <Chip tone="allowed">RBAC</Chip> : <Chip tone="pending">legacy · ยังไม่ cutover</Chip>
+  return mode === 'rbac' ? <Chip tone="allowed">ระบบสิทธิ์ใหม่ (RBAC)</Chip> : <Chip tone="pending">ระบบสิทธิ์แบบเดิม · ยังไม่สลับ</Chip>
 }
 
 function StatusChip({ status }: { status: DraftStatus }) {
@@ -112,8 +134,8 @@ function Handoff({ draft, handoff: given, target }: { draft: Draft, handoff?: Ha
     `บริษัท: ${draft.tenantLabel}`,
     ...(target && draft.operation !== 'create_tenant' ? [`ผู้ใช้เป้าหมาย: ${target.displayName ?? '(ไม่มีชื่อ)'} #${shortId(target.userId)} (${target.userId})`] : []),
     ...summaryEntries(draft).map(([name, value]) => `${name}: ${value}`),
-    `Approval ID: ${draft.approvalId}`,
-    `Confirmation ref: ${draft.confirmationRef}`,
+    `รหัสอ้างอิงการอนุมัติ (Approval ID): ${draft.approvalId}`,
+    `รหัสอ้างอิงหลักฐานยืนยัน (Confirmation ref): ${draft.confirmationRef}`,
     `เหตุผล: ${draft.reason}`,
     `ผู้ขอ: ${draft.requestedByName}`,
     `หมดอายุ: ${when(draft.expiresAt)}`,
@@ -128,15 +150,18 @@ function Handoff({ draft, handoff: given, target }: { draft: Draft, handoff?: Ha
       + `${handoff.tenantId ? ` --tenant ${handoff.tenantId}` : ''} --body body.json --evidence <รหัสหลักฐานเจ้าของบริษัท>`,
   ] : []
   const all = [...lines, ...tool, ...(handoff ? ['body.json:', body] : [])].join('\n')
+  // UI-RBAC #8 คำสั่งเครื่องมืออนุมัติและ body.json อยู่ในส่วนพับ ปุ่มคัดลอกยังได้ค่าเต็มครบสำหรับผู้อนุมัติ
   return <div className="handoff">
     <div className="handoff-head"><strong>รายละเอียดสำหรับผู้อนุมัติ</strong>
       <span className="actions wrap">{handoff && <CopyButton text={body} label="คัดลอก body JSON" />}<CopyButton text={all} label="คัดลอกทั้งหมด" /></span></div>
+    <p className="hint">กด “คัดลอกทั้งหมด” แล้วส่งให้ผู้อนุมัติ ข้อความที่คัดลอกมีรหัสเต็มทุกตัว คำสั่งเครื่องมือ และ body.json</p>
     <pre>{lines.join('\n')}</pre>
-    {handoff ? <>
+    {handoff ? <details className="fold">
+      <summary>คำสั่งเครื่องมืออนุมัติและ body.json (สำหรับผู้อนุมัติ)</summary>
       <pre>{tool.join('\n')}</pre>
       <p className="hint">body.json (ต้องตรงทุกตัวอักษรกับที่คอนโซลจะส่ง ห้ามแก้)</p>
       <pre className="handoff-body">{body}</pre>
-    </> : <p className="hint">กำลังโหลด Idempotency-Key และ body สำหรับผู้อนุมัติ…</p>}
+    </details> : <p className="hint">กำลังโหลดคีย์กันส่งซ้ำและ body สำหรับผู้อนุมัติ…</p>}
     <p className="hint">ส่งผ่านช่องทางงานที่ได้รับอนุมัติ ผู้อนุมัติเป็นบุคคลที่ลงทะเบียนไว้ใน Core และไม่ใช่เจ้าของคอนโซลนี้ อนุมัติที่ Core เท่านั้น ข้อมูลนี้มีเลขภาษี (ถ้าระบุ) ห้ามวางในช่องทางสาธารณะ</p>
   </div>
 }
@@ -154,7 +179,7 @@ function Timeline({ rows, showDraft = false }: { rows: TimelineEntry[], showDraf
           {row.http_status ? <span>HTTP {row.http_status}</span> : null}
           {row.core_request_id ? <span>requestId {short(row.core_request_id)}</span> : null}
           {row.attempt_id ? <span>attempt {short(row.attempt_id)}</span> : null}
-          {typeof row.detail?.code === 'string' ? <span>{row.detail.code}</span> : null}
+          {typeof row.detail?.code === 'string' ? <span title={row.detail.code}>{codeText(row.detail.code)}</span> : null}
         </div>
       </div>
     </li>
@@ -340,7 +365,7 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
     const result = await post<{ draft: Draft, superseded: Draft }>(`/provision/drafts/${draft.id}/retarget`, body)
     if (!result) return
     setDialog(undefined)
-    setStatus('เปลี่ยนผู้ใช้เป้าหมายแล้ว ร่างเดิมถูกยกเลิก ร่างใหม่มี Approval ID และ Idempotency-Key ใหม่ ต้องส่งให้ผู้อนุมัติอนุมัติใหม่ที่ Core และแจ้งเพิกถอนการอนุมัติเดิม (ถ้ามี)')
+    setStatus('เปลี่ยนผู้ใช้เป้าหมายแล้ว ร่างเดิมถูกยกเลิก ร่างใหม่มีรหัสอ้างอิงการอนุมัติและคีย์กันส่งซ้ำใหม่ ต้องส่งให้ผู้อนุมัติอนุมัติใหม่ที่ Core และแจ้งเพิกถอนการอนุมัติเดิม (ถ้ามี)')
     openingDraft.current = result.draft.id
     setDraftId(result.draft.id)
     await loadDrafts(result.draft.id)
@@ -358,8 +383,8 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
   return <section className="provision" aria-label="จัดการบริษัทและ Super User">
     <div className="callout legacy-note"><Icon name="info" />
       <div>
-        <strong>บริษัทที่มีอยู่เดิมยังอยู่ในโหมด legacy จนกว่าจะ cutover</strong>
-        <p>ไม่มีผู้ใช้เดิมคนใดกลายเป็น Super User โดยอัตโนมัติ การแต่งตั้ง Super User คนแรกของบริษัทเดิมคือขั้น cutover ต้องผ่าน shadow diff และเจ้าของบริษัทรับรองก่อน บริษัทที่ยังไม่พร้อมอยู่ใน legacy ต่อไป ทุกรายการต้องมีผู้อนุมัติที่ลงทะเบียนไว้ใน Core อนุมัติที่ Core (คอนโซลนี้ไม่มีปุ่มอนุมัติ)</p>
+        <strong>บริษัทที่มีอยู่เดิมยังใช้ระบบสิทธิ์แบบเดิม จนถึงวันสลับใช้ระบบสิทธิ์ใหม่</strong>
+        <p>ไม่มีผู้ใช้เดิมคนใดกลายเป็น Super User โดยอัตโนมัติ การแต่งตั้ง Super User คนแรกของบริษัทเดิมคือการสลับใช้ระบบสิทธิ์ใหม่ ต้องผ่านการเทียบสิทธิ์เก่า-ใหม่และเจ้าของบริษัทรับรองก่อน บริษัทที่ยังไม่พร้อมใช้ระบบเดิมต่อไป ทุกรายการต้องมีผู้อนุมัติที่ลงทะเบียนไว้ใน Core อนุมัติที่ Core (คอนโซลนี้ไม่มีปุ่มอนุมัติ)</p>
       </div>
     </div>
 
@@ -402,11 +427,11 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
           <ModeChip mode={detail.rbacMode} />
         </div>
         {detail.rbacMode === 'legacy' && <div className="callout"><Icon name="info" />
-          <span>บริษัทนี้ยังอยู่ในโหมด legacy ผู้ใช้เดิมใช้สิทธิ์แบบเดิมต่อไป การแต่งตั้ง Super User คนแรกจะเป็นขั้น cutover (ต้องผ่าน shadow diff และเจ้าของบริษัทรับรอง)</span></div>}
+          <span>บริษัทนี้ยังใช้ระบบสิทธิ์แบบเดิม ผู้ใช้เดิมใช้สิทธิ์แบบเดิมต่อไป การแต่งตั้ง Super User คนแรกคือการสลับใช้ระบบสิทธิ์ใหม่ (ต้องผ่านการเทียบสิทธิ์เก่า-ใหม่และเจ้าของบริษัทรับรอง)</span></div>}
         <Facts items={[
           ['สถานะบริษัท', detail.tenant.status === 'active' ? 'ใช้งาน' : 'ระงับ'],
-          ['โหมด RBAC', <ModeChip mode={detail.rbacMode} />],
-          ['revision RBAC', <span className="code">{detail.rbacRevision}</span>],
+          ['ระบบสิทธิ์', <ModeChip mode={detail.rbacMode} />],
+          ['รุ่นข้อมูลสิทธิ์ (revision)', <span className="code">{detail.rbacRevision}</span>],
           ['Super User ที่ใช้งานได้', `${detail.activeSuperUserCount} คน`],
         ]} />
         <h3 className="section-title">สิทธิ์โมดูลตามสัญญา</h3>
@@ -416,11 +441,11 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
 
         <h3 className="section-title">Super User</h3>
         {detail.superUsers?.length ? <ul className="rows">{detail.superUsers.map((user, i) => <li key={user.userId ?? i}>
-          <span className="avatar" aria-hidden="true"><Icon name="user" size={16} /></span><div className="row-main"><strong>{user.displayName ?? 'Super User'}</strong><span className="code">{user.userId}</span></div></li>)}</ul>
+          <span className="avatar" aria-hidden="true"><Icon name="user" size={16} /></span><div className="row-main"><strong>{user.displayName ?? 'Super User'}</strong>{user.userId && <span className="code" title="รหัสบัญชี 8 ตัวแรก">#{shortId(user.userId)}</span>}</div></li>)}</ul>
           : <p className="hint">Core ส่งเฉพาะจำนวน Super User ({detail.activeSuperUserCount} คน) รายชื่อดูได้จากรายการที่ดำเนินการผ่านคอนโซลนี้ด้านล่าง</p>}
         <div className="actions wrap">
-          <button className="btn primary" disabled={busy} onClick={() => { setDialogError(''); setDialog({ kind: 'super', action: 'assign', detail }) }}><Icon name="plus" size={16} />{detail.rbacMode === 'legacy' ? 'แต่งตั้ง Super User (cutover)' : 'แต่งตั้ง Super User'}</button>
-          <button className="btn danger-outline" disabled={busy || detail.rbacMode !== 'rbac'} title={detail.rbacMode !== 'rbac' ? 'บริษัทยังเป็น legacy ถอนไม่ได้' : undefined} onClick={() => { setDialogError(''); setDialog({ kind: 'super', action: 'revoke', detail }) }}>ถอน Super User</button>
+          <button className="btn primary" disabled={busy} onClick={() => { setDialogError(''); setDialog({ kind: 'super', action: 'assign', detail }) }}><Icon name="plus" size={16} />{detail.rbacMode === 'legacy' ? 'แต่งตั้ง Super User (สลับใช้ระบบสิทธิ์ใหม่)' : 'แต่งตั้ง Super User'}</button>
+          <button className="btn danger-outline" disabled={busy || detail.rbacMode !== 'rbac'} title={detail.rbacMode !== 'rbac' ? 'บริษัทยังใช้ระบบสิทธิ์แบบเดิม ถอนไม่ได้' : undefined} onClick={() => { setDialogError(''); setDialog({ kind: 'super', action: 'revoke', detail }) }}>ถอน Super User</button>
         </div>
 
         <h3 className="section-title">คำขอของบริษัทนี้</h3>
@@ -449,37 +474,49 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
       {draft ? <section className="panel detail" aria-label="รายละเอียดคำขอ">
         <div className="detail-head"><div><h2>{operationLabel[draft.operation]}</h2><p className="code">{draft.tenantLabel}</p></div><StatusChip status={draft.status} /></div>
         <Stepper status={draft.status} />
-        {draft.lastErrorMessage && ['drafted', 'unconfirmed', 'failed'].includes(draft.status) && <Alert tone="error">{draft.lastErrorMessage}{draft.lastErrorCode ? ` (${draft.lastErrorCode})` : ''}</Alert>}
+        {draft.lastErrorMessage && ['drafted', 'unconfirmed', 'failed'].includes(draft.status) && <Alert tone="error">{draft.lastErrorCode ? <><b>{codeText(draft.lastErrorCode)}</b> · </> : null}{draft.lastErrorMessage}</Alert>}
         {links?.supersededBy && <div className="callout warn"><Icon name="alert" /><span>ร่างนี้ถูกยกเลิกเพราะเปลี่ยนผู้ใช้เป้าหมาย การอนุมัติของร่างนี้ใช้กับเป้าหมายใหม่ไม่ได้{' '}
           <button type="button" className="btn ghost" onClick={() => void openDraft(links.supersededBy!)}>เปิดร่างใหม่ #{shortId(links.supersededBy)}</button></span></div>}
         {links?.supersedes && ['drafted', 'approved'].includes(draft.status) && <div className="callout"><Icon name="info" /><span>ร่างนี้สร้างแทนร่าง #{shortId(links.supersedes)} หลังเปลี่ยนผู้ใช้เป้าหมาย ต้องได้รับอนุมัติใหม่ที่ Core</span></div>}
         {draft.status === 'unconfirmed' && <div className="callout warn"><Icon name="alert" /><span>ผลจาก Core ยังไม่ชัดเจน (อาจ commit แล้ว) ให้ลองส่งซ้ำด้วยคีย์เดิม Core จะคืนผลเดิมโดยไม่ทำซ้ำ</span></div>}
         {draft.status === 'executed' && draft.result && <div className="callout ok"><Icon name="check" /><span>
-          Core ดำเนินการแล้ว{typeof draft.result.tenantCode === 'string' ? ` · รหัสบริษัท ${draft.result.tenantCode}` : ''}{typeof draft.result.rbacRevision === 'number' ? ` · revision ${draft.result.rbacRevision}` : ''}</span></div>}
+          Core ดำเนินการแล้ว{typeof draft.result.tenantCode === 'string' ? ` · รหัสบริษัท ${draft.result.tenantCode}` : ''}{typeof draft.result.rbacRevision === 'number' ? ` · รุ่นข้อมูลสิทธิ์ ${draft.result.rbacRevision}` : ''}</span></div>}
         <Facts items={[
           ['ผู้ขอ', draft.requestedByName],
           ...(draft.operation !== 'create_tenant' && links?.target && links.target.userId === draft.summary.userId ? [['ผู้ใช้เป้าหมาย',
             <span><b>{links.target.displayName ?? 'ไม่มีชื่อที่แสดง'}</b> <span className="code">#{shortId(links.target.userId)}</span></span>] as [string, ReactNode]] : []),
           ['เหตุผล', <span className="note">{draft.reason}</span>],
-          ...summaryEntries(draft).map(([name, value]): [string, ReactNode] => [name, <span className="code">{value}</span>]),
-          ['Approval ID', <span className="code">{draft.approvalId}</span>],
-          ['Confirmation ref', <span className="code">{draft.confirmationRef}</span>],
-          ['Idempotency-Key', <span className="code">{draft.idempotencyKey}</span>],
+          ...summaryEntries(draft).map(([name, value]): [string, ReactNode] => [name, <span className="code">{shortValue(value)}</span>]),
+          ['รหัสอ้างอิงการอนุมัติ', <span className="code">#{short(draft.approvalId)}</span>],
+          ['รหัสอ้างอิงหลักฐานยืนยัน', <span className="code">#{short(draft.confirmationRef)}</span>],
           ['ส่งแล้ว', `${draft.attemptCount} ครั้ง`],
-          ['Core requestId', <span className="code">{draft.coreRequestId ?? '—'}</span>],
           ['หมดอายุอนุมัติ', when(draft.expiresAt)],
         ]} />
+        <details className="fold">
+          <summary>รหัสสำหรับตรวจสอบย้อนหลัง (trace)</summary>
+          <Facts items={[
+            ['รหัสอ้างอิงการอนุมัติ (Approval ID)', <span className="code">{draft.approvalId}</span>],
+            ['รหัสอ้างอิงหลักฐานยืนยัน (Confirmation ref)', <span className="code">{draft.confirmationRef}</span>],
+            ['คีย์กันส่งซ้ำ (Idempotency-Key)', <span className="code">{draft.idempotencyKey}</span>],
+            ['รหัสคำขอที่ Core (requestId)', <span className="code">{draft.coreRequestId ?? '—'}</span>],
+            ...(draft.lastErrorCode ? [['รหัสผิดพลาด', <span className="code">{draft.lastErrorCode}</span>] as [string, ReactNode]] : []),
+          ]} />
+        </details>
         {['drafted', 'approved'].includes(draft.status) && <Handoff draft={draft} handoff={handoff} target={links?.target} />}
         <div className="actions wrap">
-          {['drafted', 'approved'].includes(draft.status) && <button className="btn" disabled={busy || disabled} onClick={() => void check(draft)}><Icon name="refresh" size={16} />ตรวจสถานะอนุมัติที่ Core</button>}
-          {['drafted', 'approved', 'unconfirmed'].includes(draft.status) && <button className="btn primary" disabled={busy || disabled} onClick={() => { setDialogError(''); setDialog({ kind: 'submit', draft }) }}><Icon name="send" size={16} />{draft.status === 'unconfirmed' ? 'ลองส่งซ้ำ (คีย์เดิม)' : 'ส่งไป Core'}</button>}
+          {/* UI-RBAC #7 ยังเป็นร่าง: ปุ่มหลักคือตรวจสถานะอนุมัติ ปุ่มส่งลดน้ำหนักจนกว่าจะอนุมัติแล้ว/ผลไม่ชัดเจน (Core ปฏิเสธถ้ายังไม่อนุมัติ) */}
+          {['drafted', 'approved'].includes(draft.status) && <button className={draft.status === 'drafted' ? 'btn primary' : 'btn'} disabled={busy || disabled} onClick={() => void check(draft)}><Icon name="refresh" size={16} />ตรวจสถานะอนุมัติที่ Core</button>}
+          {['drafted', 'approved', 'unconfirmed'].includes(draft.status) && <button className={draft.status === 'drafted' ? 'btn ghost' : 'btn primary'} disabled={busy || disabled}
+            title={draft.status === 'drafted' ? 'ยังไม่ได้รับอนุมัติ Core จะปฏิเสธจนกว่าผู้อนุมัติอนุมัติ' : undefined}
+            onClick={() => { setDialogError(''); setDialog({ kind: 'submit', draft }) }}><Icon name="send" size={16} />{draft.status === 'unconfirmed' ? 'ลองส่งซ้ำ (คีย์เดิม)' : 'ส่งไป Core'}</button>}
           {['drafted', 'approved'].includes(draft.status) && !draft.maybeSent && draft.operation !== 'create_tenant' && draft.tenantId && <button className="btn" disabled={busy || disabled || !links}
             onClick={() => { setDialogError(''); setDialog({ kind: 'retarget', draft, target: links?.target ?? null }) }}><Icon name="user" size={16} />เปลี่ยนผู้ใช้เป้าหมาย</button>}
           {['drafted', 'approved'].includes(draft.status) && !draft.maybeSent && <button className="btn danger-outline" disabled={busy} onClick={() => { setDialogError(''); setDialog({ kind: 'cancel', draft }) }}>ยกเลิกร่าง</button>}
         </div>
+        {draft.status === 'drafted' && <p className="hint">ส่งไป Core ได้เมื่อผู้อนุมัติอนุมัติแล้ว กด “ตรวจสถานะอนุมัติที่ Core” ก่อน</p>}
         <h3 className="section-title">ไทม์ไลน์ของคำขอนี้</h3>
         {draftTimeline ? <Timeline rows={draftTimeline} /> : <Skeleton rows={3} />}
-      </section> : <section className="panel detail"><EmptyState icon="shield" title="เลือกร่างคำขอ" hint="ดูสถานะ drafted → approved → executed และส่งไป Core ได้ที่นี่" /></section>}
+      </section> : <section className="panel detail"><EmptyState icon="shield" title="เลือกร่างคำขอ" hint="ดูสถานะ ร่าง → อนุมัติที่ Core → Core ดำเนินการ และส่งไป Core ได้ที่นี่" /></section>}
     </div>}
 
     {view === 'audit' && <section className="panel" aria-label="ประวัติผู้ให้บริการ">
@@ -545,7 +582,7 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
       </div>
 
       {dialog.kind === 'create' && <>
-        <div className="callout"><Icon name="info" /><span>บริษัทใหม่ไม่มีสิทธิ์โมดูลเสริมตั้งต้น และใช้โหมด RBAC ตั้งแต่เริ่ม ต้องมีผู้อนุมัติที่ลงทะเบียนไว้ใน Core อนุมัติก่อนจึงสร้างได้</span></div>
+        <div className="callout"><Icon name="info" /><span>บริษัทใหม่ไม่มีสิทธิ์โมดูลเสริมตั้งต้น และใช้ระบบสิทธิ์ใหม่ (RBAC) ตั้งแต่เริ่ม ต้องมีผู้อนุมัติที่ลงทะเบียนไว้ใน Core อนุมัติก่อนจึงสร้างได้</span></div>
         <label><span>ชื่อบริษัท <span className="req">(จำเป็น)</span></span><input name="companyName" required maxLength={200} /></label>
         <div className="field-row">
           <label>เลขประจำตัวผู้เสียภาษี<input name="taxId" inputMode="numeric" pattern="\d{13}" maxLength={13} title="ตัวเลข 13 หลัก" /><span className="hint">ไม่บังคับ · 13 หลัก</span></label>
@@ -556,18 +593,18 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
       </>}
 
       {dialog.kind === 'super' && <>
-        {dialog.action === 'assign' && dialog.detail.rbacMode === 'legacy' && <div className="callout warn"><Icon name="alert" /><span>บริษัทนี้ยังอยู่ในโหมด legacy การแต่งตั้งครั้งแรกคือ <b>cutover</b> ต้องผ่าน shadow diff และเจ้าของบริษัทรับรองก่อน Core จะปฏิเสธถ้ายังไม่พร้อม</span></div>}
+        {dialog.action === 'assign' && dialog.detail.rbacMode === 'legacy' && <div className="callout warn"><Icon name="alert" /><span>บริษัทนี้ยังใช้ระบบสิทธิ์แบบเดิม การแต่งตั้งครั้งแรกคือ <b>การสลับใช้ระบบสิทธิ์ใหม่</b> ต้องผ่านการเทียบสิทธิ์เก่า-ใหม่และเจ้าของบริษัทรับรองก่อน Core จะปฏิเสธถ้ายังไม่พร้อม</span></div>}
         {dialog.action === 'revoke' && <div className="callout warn"><Icon name="alert" /><span>ถอนแล้วต้องเหลือ Super User ที่ใช้งานได้อย่างน้อยหนึ่งคน สมาชิกและบทบาทอื่นของผู้ใช้ยังคงอยู่</span></div>}
-        <Facts items={[['โหมด RBAC', <ModeChip mode={dialog.detail.rbacMode} />], ['revision ที่คาดไว้', <span className="code">{dialog.detail.rbacRevision}</span>]]} />
+        <Facts items={[['ระบบสิทธิ์', <ModeChip mode={dialog.detail.rbacMode} />], ['รุ่นข้อมูลสิทธิ์ที่คาดไว้', <span className="code">{dialog.detail.rbacRevision}</span>]]} />
         <MemberPicker tenantId={dialog.detail.tenant.tenantId} companyName={dialog.detail.tenant.companyName}
           operation={dialog.action === 'assign' ? 'assign_super_user' : 'revoke_super_user'} value={target} onChange={setTarget} onSessionEnd={onSessionEnd} />
       </>}
 
       {dialog.kind === 'retarget' && <>
-        <div className="callout warn"><Icon name="alert" /><span>การอนุมัติผูกกับผู้ใช้เป้าหมายเดิม จึง<b>ใช้กับคนใหม่ไม่ได้</b> ระบบจะยกเลิกร่างนี้และสร้างร่างใหม่ (Approval ID และ Idempotency-Key ใหม่) ต้องส่งให้ผู้อนุมัติอนุมัติใหม่ที่ Core และแจ้งเพิกถอนการอนุมัติเดิม (ถ้ามี)</span></div>
+        <div className="callout warn"><Icon name="alert" /><span>การอนุมัติผูกกับผู้ใช้เป้าหมายเดิม จึง<b>ใช้กับคนใหม่ไม่ได้</b> ระบบจะยกเลิกร่างนี้และสร้างร่างใหม่ (รหัสอ้างอิงการอนุมัติและคีย์กันส่งซ้ำใหม่) ต้องส่งให้ผู้อนุมัติอนุมัติใหม่ที่ Core และแจ้งเพิกถอนการอนุมัติเดิม (ถ้ามี)</span></div>
         <Facts items={[
           ['รายการ', operationLabel[dialog.draft.operation]],
-          ['เป้าหมายเดิม', dialog.target ? <span>{dialog.target.displayName ?? 'ไม่มีชื่อที่แสดง'} <span className="code">#{shortId(dialog.target.userId)}</span></span> : <span className="code">{String(dialog.draft.summary.userId)}</span>],
+          ['เป้าหมายเดิม', dialog.target ? <span>{dialog.target.displayName ?? 'ไม่มีชื่อที่แสดง'} <span className="code">#{shortId(dialog.target.userId)}</span></span> : <span className="code">{shortValue(String(dialog.draft.summary.userId))}</span>],
         ]} />
         <MemberPicker tenantId={dialog.draft.tenantId!} companyName={dialog.draft.tenantLabel} operation={dialog.draft.operation as 'assign_super_user' | 'revoke_super_user'}
           current={String(dialog.draft.summary.userId)} value={target} onChange={setTarget} onSessionEnd={onSessionEnd} />
@@ -577,12 +614,12 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
         <label><span>รหัสอ้างอิงหลักฐานยืนยัน <span className="req">(จำเป็น)</span></span><input name="confirmationRef" required pattern={uuidPattern} placeholder="UUID จากทะเบียนอนุมัติของ Core" title="UUID" />
           <span className="hint">{dialog.kind === 'retarget' ? 'หลักฐานต้องระบุผู้ใช้คนใหม่ ห้ามใช้รหัสของร่างเดิม' : 'อ้างหลักฐานจากเจ้าของบริษัทลูกค้า ไม่ใส่ข้อมูลอ่อนไหวในช่องเหตุผล'}</span></label>
         <Reason hint="เหตุผลทางธุรกิจ (ไม่ใส่ข้อมูลอ่อนไหว ใช้รหัสอ้างอิงแทน)" />
-        <p className="hint">ขั้นนี้สร้างเพียงร่างและยังไม่ส่งอะไรไป Core ระบบสร้าง Approval ID และ Idempotency-Key ใหม่ให้ แล้วคุณส่งรายละเอียดให้ผู้อนุมัติ</p>
+        <p className="hint">ขั้นนี้สร้างเพียงร่างและยังไม่ส่งอะไรไป Core ระบบสร้างรหัสอ้างอิงการอนุมัติและคีย์กันส่งซ้ำใหม่ให้ แล้วคุณส่งรายละเอียดให้ผู้อนุมัติ</p>
       </>}
 
       {dialog.kind === 'submit' && <>
         <Facts items={[['รายการ', operationLabel[dialog.draft.operation]], ['บริษัท', dialog.draft.tenantLabel], ['เหตุผลของร่าง', <span className="note">{dialog.draft.reason}</span>], ['ส่งแล้ว', `${dialog.draft.attemptCount} ครั้ง`]]} />
-        {dialog.draft.status === 'unconfirmed' && <div className="callout"><Icon name="info" /><span>ส่งซ้ำด้วย Idempotency-Key เดิม ถ้า Core ทำสำเร็จไปแล้วจะคืนผลเดิม ไม่สร้างซ้ำ</span></div>}
+        {dialog.draft.status === 'unconfirmed' && <div className="callout"><Icon name="info" /><span>ส่งซ้ำด้วยคีย์กันส่งซ้ำเดิม ถ้า Core ทำสำเร็จไปแล้วจะคืนผลเดิม ไม่สร้างซ้ำ</span></div>}
         <Reason label="เหตุผลที่ส่งตอนนี้" hint="บันทึกใน audit ผู้ให้บริการ" />
         <label className="check"><input type="checkbox" required /><span>ฉันตรวจรายละเอียดแล้ว และผู้อนุมัติ (คนละคนกับฉัน) อนุมัติรายการนี้ใน Core แล้ว</span></label>
       </>}

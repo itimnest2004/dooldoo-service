@@ -65,14 +65,14 @@ export function TenantMembers({ tenantId, companyName, onSessionEnd }: { tenantI
     {page && <>
       <p className="list-meta" aria-live="polite">
         {page.items.length} คน{page.nextCursor ? ' (ยังมีต่อ)' : ''}
-        {page.rbacMode === 'rbac' ? ` · Super User ${superCount} คน` : page.rbacMode === 'legacy' ? ' · โหมด legacy (ยังไม่มีบทบาท)' : ''}
+        {page.rbacMode === 'rbac' ? ` · Super User ${superCount} คน` : page.rbacMode === 'legacy' ? ' · ระบบสิทธิ์แบบเดิม (ยังไม่มีบทบาท)' : ''}
       </p>
-      {page.rbacMode === 'legacy' && <p className="hint">บริษัทยังอยู่ในโหมด legacy ผู้ใช้ใช้สิทธิ์รายเมนูแบบเดิม จึงแสดงเพียงว่าใครเป็นผู้ดูแลแบบเดิม (แก้ไขข้อมูลบริษัทได้)</p>}
+      {page.rbacMode === 'legacy' && <p className="hint">บริษัทยังใช้ระบบสิทธิ์แบบเดิม ผู้ใช้ใช้สิทธิ์รายเมนูแบบเดิม จึงแสดงเพียงว่าใครเป็นผู้ดูแลแบบเดิม (แก้ไขข้อมูลบริษัทได้)</p>}
       {page.items.length === 0 ? <EmptyState icon="users" title="ยังไม่มีผู้ใช้ในบริษัทนี้" /> : <>
         <table className="member-table">
           <thead><tr><th scope="col">ผู้ใช้</th><th scope="col">สถานะ</th><th scope="col">Super User</th><th scope="col">{page.rbacMode === 'legacy' ? 'สิทธิ์' : 'บทบาท'}</th></tr></thead>
           <tbody>{page.items.map((member) => <tr key={member.userId}>
-            <td><strong>{member.displayName || 'ไม่มีชื่อที่แสดง'}</strong><span className="code block">{member.userId}</span></td>
+            <td><strong>{member.displayName || 'ไม่มีชื่อที่แสดง'}</strong><span className="code block" title="รหัสบัญชี 8 ตัวแรก">#{shortId(member.userId)}</span></td>
             <td><Chip tone={statusLabel[member.status].tone}>{statusLabel[member.status].label}</Chip></td>
             <td>{member.isSuperUser ? <Chip tone="allowed">Super User</Chip> : <span className="meta">—</span>}</td>
             <td><Roles member={member} mode={page.rbacMode} /></td>
@@ -81,7 +81,7 @@ export function TenantMembers({ tenantId, companyName, onSessionEnd }: { tenantI
         <ul className="member-cards">{page.items.map((member) => <li key={member.userId}>
           <div className="member-card-head">
             <span className="avatar" aria-hidden="true"><Icon name="user" size={16} /></span>
-            <div className="row-main"><strong>{member.displayName || 'ไม่มีชื่อที่แสดง'}</strong><span className="code">{member.userId}</span></div>
+            <div className="row-main"><strong>{member.displayName || 'ไม่มีชื่อที่แสดง'}</strong><span className="code" title="รหัสบัญชี 8 ตัวแรก">#{shortId(member.userId)}</span></div>
           </div>
           <div className="member-card-tags">
             <Chip tone={statusLabel[member.status].tone}>{statusLabel[member.status].label}</Chip>
@@ -105,7 +105,7 @@ export function pickProblem(member: Pick<Member, 'status' | 'isSuperUser'>, oper
     if (mode === 'rbac' && member.isSuperUser) return 'เป็น Super User อยู่แล้ว'
     return undefined
   }
-  if (mode !== 'rbac') return 'บริษัทยังเป็น legacy ถอนไม่ได้'
+  if (mode !== 'rbac') return 'บริษัทยังใช้ระบบสิทธิ์แบบเดิม ถอนไม่ได้'
   return member.isSuperUser ? undefined : 'ไม่ได้เป็น Super User'
 }
 
@@ -155,8 +155,12 @@ export function MemberPicker({ tenantId, companyName, operation, current, value,
   const names = new Map<string, number>()
   for (const item of page?.items ?? []) names.set(item.displayName, (names.get(item.displayName) ?? 0) + 1)
   const text = query.trim().toLowerCase()
+  const problemOf = (item: Member) => pickProblem(item, operation, page!.rbacMode, current, item.userId)
+  // UI-RBAC #24 คนที่เลือกได้ขึ้นก่อนคนที่ถูกล็อก (คงลำดับเดิมภายในกลุ่ม)
   const shown = (page?.items ?? []).filter((item) => !text || item.displayName.toLowerCase().includes(text) || item.userId.startsWith(text))
-  const eligible = (page?.items ?? []).filter((item) => !pickProblem(item, operation, page!.rbacMode, current, item.userId)).length
+    .map((item, index) => ({ item, index, locked: problemOf(item) ? 1 : 0 }))
+    .sort((a, b) => a.locked - b.locked || a.index - b.index).map(({ item }) => item)
+  const eligible = (page?.items ?? []).filter((item) => !problemOf(item)).length
   const group = `pick-${tenantId}`
 
   return <fieldset className="picker" aria-busy={loading}>
@@ -169,9 +173,13 @@ export function MemberPicker({ tenantId, companyName, operation, current, value,
       <button type="button" className="btn" onClick={() => void load()}>ลองใหม่</button></div>}
     {!page && !error && <Skeleton rows={3} />}
     {page && <>
-      <p className="list-meta" aria-live="polite">{shown.length} จาก {page.items.length} คน{page.nextCursor ? ' (ยังมีต่อ)' : ''} · เลือกได้ {eligible} คน</p>
+      <p className="list-meta" aria-live="polite">{shown.length} จาก {page.items.length} คน{page.nextCursor ? ' (ยังมีต่อ · ค้นเฉพาะรายชื่อที่โหลดแล้ว)' : ''} · เลือกได้ {eligible} คน</p>
       {page.items.length === 0 ? <EmptyState icon="users" title="ยังไม่มีผู้ใช้ในบริษัทนี้" hint="บริษัทต้องมีสมาชิกก่อนจึงแต่งตั้ง Super User ได้" />
-        : shown.length === 0 ? <EmptyState icon="search" title="ไม่พบผู้ใช้ที่ตรงกับคำค้น" hint={page.nextCursor ? 'ลองกด “โหลดเพิ่ม” หรือค้นด้วยชื่ออื่น' : 'ลองค้นด้วยชื่ออื่นหรือรหัสบัญชี'} />
+        // UI-RBAC #19 Core ยังไม่รองรับคำค้นรายชื่อสมาชิก (รับเฉพาะ cursor/limit) จึงค้นในรายชื่อที่โหลดแล้ว และมีปุ่มโหลดรายชื่อเพิ่มตรงจุดที่ค้นไม่พบ
+        : shown.length === 0 ? <div className="empty-more">
+          <EmptyState icon="search" title="ไม่พบผู้ใช้ที่ตรงกับคำค้น" hint={page.nextCursor ? 'ค้นได้เฉพาะรายชื่อที่โหลดแล้ว ยังมีรายชื่อที่ยังไม่โหลด' : 'ลองค้นด้วยชื่ออื่นหรือรหัสบัญชี'} />
+          {page.nextCursor && <button type="button" className="btn" disabled={loading} onClick={() => void load(page.nextCursor!)}>{loading ? 'กำลังโหลด…' : 'โหลดรายชื่อเพิ่ม'}</button>}
+        </div>
           : <ul className="pick-list">{shown.map((member) => {
             const problem = pickProblem(member, operation, page.rbacMode, current, member.userId)
             const twin = (names.get(member.displayName) ?? 0) > 1
@@ -193,11 +201,10 @@ export function MemberPicker({ tenantId, companyName, operation, current, value,
               </label>
             </li>
           })}</ul>}
-      {page.nextCursor && <button type="button" className="btn block" disabled={loading} onClick={() => void load(page.nextCursor!)}>{loading ? 'กำลังโหลด…' : 'โหลดเพิ่ม'}</button>}
+      {page.nextCursor && shown.length > 0 && <button type="button" className="btn block" disabled={loading} onClick={() => void load(page.nextCursor!)}>{loading ? 'กำลังโหลด…' : 'โหลดเพิ่ม'}</button>}
     </>}
-    {value && <div className="picked" role="status">
-      <span>ผู้ที่เลือก: <b>{memberName(value)}</b> · บริษัท {companyName}</span>
-      <span className="code">{value.userId}</span>
+    {value && <div className="picked" role="status" data-user-id={value.userId}>
+      <span>ผู้ที่เลือก: <b>{memberName(value)}</b> <span className="code">#{shortId(value.userId)}</span> · บริษัท {companyName}</span>
     </div>}
   </fieldset>
 }
