@@ -98,7 +98,7 @@ test('ไคลเอนต์ Core: mTLS, header ตามสัญญา, ล�
 
   await t.test('ไม่มีอนุมัติ → 403 APPROVAL_REQUIRED และ session ไม่ถูกต้อง → 401', async () => {
     const body = { action: 'assign', userId: randomUUID(), expectedRbacRevision: 0, confirmationRef: randomUUID(), reason: 'ทดสอบ', approvalId: randomUUID() }
-    const tenant = stub.addTenant('บริษัท legacy')
+    const tenant = stub.addTenant('บริษัททดสอบ')
     const denied = await core.changeSuperUser(call, tenant.tenantId, randomUUID(), body)
     assert.equal(denied.status, 403)
     assert.equal(denied.body.code, 'APPROVAL_REQUIRED')

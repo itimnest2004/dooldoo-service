@@ -78,8 +78,10 @@ test('RBAC-204: รายชื่อผู้ใช้จาก Core ผ่า�
   assert.equal(view.nextCursor, 'abc_DEF-1')
   assert.equal(membersView({ nextCursor: 'a b\n' }).nextCursor, null)
 
+  // RBAC-19 ไม่มีโหมด legacy แล้ว: ค่าโหมดอื่นจาก 'rbac' = unknown ไม่ส่งบทบาท/Super User/ธง legacyAdmin ต่อ
   const legacy = membersView({ rbacMode: 'legacy', items: [{ userId, displayName: 'ข', status: 'active', isSuperUser: true, roles: [{ roleId, name: 'x', system: false }], legacyAdmin: true }] })
-  assert.deepEqual(legacy.items[0], { userId, displayName: 'ข', status: 'active', isSuperUser: false, roles: [], legacyAdmin: true }, 'legacy ไม่มีบทบาท/Super User')
+  assert.equal(legacy.rbacMode, 'unknown')
+  assert.deepEqual(legacy.items[0], { userId, displayName: 'ข', status: 'active', isSuperUser: false, roles: [] }, 'โหมดไม่รู้จักไม่มีบทบาท/Super User')
   assert.equal(membersView({ rbacMode: 'x', items: [{ userId, status: 'weird' }] }).items[0].status, 'unknown')
 })
 
@@ -101,7 +103,53 @@ test('RBAC-901c: Core ปฏิเสธ 422 CUTOVER_GATE_MISSING (ไม่ม�
   for (const outcome of [first, again]) {
     assert.equal(outcome.status, 'failed')
     assert.equal(outcome.code, 'CUTOVER_GATE_MISSING')
-    assert.match(outcome.message ?? '', /ผลตรวจคำตัดสิน/)
+    // FIX-1224-B (B-11) ข้อความบอกสิ่งที่ต้องทำ (ขออนุมัติใหม่) ไม่พูดถึงด่านย้ายระบบสิทธิ์/รหัสภายใน
+    assert.match(outcome.message ?? '', /ขออนุมัติใหม่/)
+    assert.doesNotMatch(outcome.message ?? '', /rbac|cutover|legacy|ผลตรวจคำตัดสิน|สิทธิ์เก่า|สิทธิ์ใหม่|[A-Z]+-\d+/i)
     assert.equal(outcome.resend, undefined, 'ห้ามชวนส่งซ้ำ: approval ถูกปิดแล้ว ต้องขออนุมัติใหม่พร้อมผลตรวจ')
   }
+})
+
+test('FIX2-1224-B B-11: รายละเอียดบันทึกที่หน้าจอได้ผ่าน allowlist รหัสผลแปลงเป็นไทย มีเลขอ้างอิง ไม่มีรหัสดิบ/คำศัพท์ภายใน', async () => {
+  const { auditView, auditCodeText } = await import('../src/audit-view.ts')
+  const forbidden = /rbac|cutover|legacy|revision|STALE|[A-Z]{3,}_[A-Z_]+/i
+  for (const code of ['STALE_RBAC_REVISION', 'CUTOVER_NOT_READY', 'CUTOVER_GATE_MISSING', 'SOMETHING_NEW_FROM_CORE']) {
+    const view = auditView({
+      source: 'provision', action: 'result',
+      detail: { code, replay: true, rbacRevision: 7, cutoverGate: 'missing', draftId: ids.key, operation: 'assign_super_user', tenantLabel: 'บริษัท ก' },
+    })
+    // facts แสดงตรงบนจอ: ห้ามมีรหัสดิบ/คำศัพท์ภายในทั้งหมด · detail.operation เป็นรหัสที่หน้าจอแปลงเป็นชื่อไทย (operationLabels ใน ui/src/admin.tsx)
+    assert.doesNotMatch(JSON.stringify(view.facts), forbidden, code)
+    assert.doesNotMatch(JSON.stringify(view.detail), /rbac|cutover|legacy|revision|STALE/i, code)
+    assert.ok(['create_tenant', 'assign_super_user', 'revoke_super_user'].includes(view.detail.operation as string))
+    assert.equal(view.facts[0].label, 'ผล')
+    assert.equal(view.facts[0].value, auditCodeText(code))
+    assert.ok(view.facts.some((f) => f.label === 'เลขร่าง' && f.value === ids.key), 'แสดงเลขอ้างอิงแทนรหัสดิบ')
+    assert.deepEqual(Object.keys(view.detail), ['operation'], 'ส่งเฉพาะคีย์ที่หน้าจอใช้สรุป')
+  }
+  assert.match(auditCodeText('STALE_RBAC_REVISION'), /สร้างร่างใหม่/)
+  assert.equal(auditCodeText('SOMETHING_NEW_FROM_CORE'), 'ไม่สำเร็จ')
+  // คีย์ที่หน้าจอสรุปใช้ยังอยู่ ค่าที่ไม่ใช่รูปแบบที่รู้จักไม่แสดง
+  const console = auditView({ detail: { username: 'staff-a', after: ['support'], requestId: 'req-1', scope: 'edit', minutes: 30, token: 'x'.repeat(64) } })
+  assert.deepEqual(console.detail, { username: 'staff-a', after: ['support'] })
+  assert.deepEqual(console.facts.map((f) => f.label), ['ขอบเขต', 'ระยะเวลา', 'เลขอ้างอิงคำขอที่ Core'])
+})
+
+test('FIX3-1224-B B-11 รอบ 3: ค่าของแต่ละคีย์ตรวจตามชุดที่อนุญาต รหัสที่ไม่มีคำแปล = null · เหตุผล/หมายเหตุปิดรหัสงานและคำศัพท์ภายใน', async () => {
+  const { auditView } = await import('../src/audit-view.ts')
+  const view = auditView({ detail: {
+    module: 'legacy_ledger', includes: ['hr', 'rbac_shadow'], username: 'staff-a', after: ['support', 'rbac_admin'],
+    operation: 'cutover_switch', kind: 'fax', note: 'ตาม FIX2-1224-B และ RBAC-204 ระบบสิทธิ์ใหม่', reason: 'ลูกค้าขอ (CON-SUPPORT) ชำระแล้ว cutover',
+  } })
+  assert.deepEqual(view.detail, {
+    module: null, includes: ['hr'], username: 'staff-a', after: ['support', null],
+    operation: null, kind: null, note: 'ตาม … และ … …', reason: 'ลูกค้าขอ (…) ชำระแล้ว …',
+  })
+  // ค่าที่รู้จักผ่านตามเดิม
+  const known = auditView({ detail: { module: 'transportation', operation: 'create_tenant', kind: 'call', reason: 'ลูกค้าค้างชำระ 3 เดือน เลขเรื่อง HD-000123' } })
+  assert.deepEqual(known.detail, { module: 'transportation', operation: 'create_tenant', kind: 'call', reason: 'ลูกค้าค้างชำระ 3 เดือน เลขเรื่อง HD-000123' })
+  // payload ทั้งก้อนไม่มีรหัสงาน/คำศัพท์ภายใน/รหัสที่ไม่มีคำแปล
+  assert.doesNotMatch(JSON.stringify(view.detail), /legacy|rbac|cutover|fax|FIX2|CON-SUPPORT|ระบบสิทธิ์ใหม่/i)
+  // ชนิดผิด = null (ไม่ส่งค่าดิบ)
+  assert.deepEqual(auditView({ detail: { module: 7, after: 'support', note: { x: 1 }, username: 'a b' } }).detail, { module: null, after: null, note: null, username: null })
 })

@@ -1,5 +1,7 @@
+import { X509Certificate } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { Agent, request, type RequestOptions } from 'node:https'
+import { checkMaterialFile, KeyFileError, realHost, type PermissionHost } from './key-file.ts'
 
 // ไคลเอนต์ HTTP ภายในไป Core ตาม RBAC-10 ข้อ 3: mTLS บน loopback ปลายทางคงที่ ปิด redirect
 // ห้าม log ใบรับรอง private key token หรือ body ทุกกรณี log ได้เพียงชื่อ operation สถานะ รหัส error และ requestId
@@ -78,24 +80,27 @@ function loadAgent(paths: { cert: string, key: string, ca: string }, servername:
 }
 
 // อ่านค่าตั้งต้นจาก env ถ้าขาดหรือไม่ถูกต้อง ฟีเจอร์ปิดและหน้าจอแสดง "ยังไม่ได้เชื่อมต่อ Core"
-export function coreFromEnv(env: NodeJS.ProcessEnv = process.env, log: CoreLog = defaultLog): CoreSetup {
+// RBAC-902 L-8 ไฟล์กุญแจ/ใบรับรองที่สิทธิ์ไม่ผ่านนโยบาย (ดู key-file.ts) ถูกปฏิเสธก่อนโหลด reason บอกสาเหตุโดยไม่มีเนื้อหาไฟล์
+export function coreFromEnv(env: NodeJS.ProcessEnv = process.env, log: CoreLog = defaultLog, host?: PermissionHost): CoreSetup {
   const missing = (Object.values(coreEnvNames)).filter((name) => !env[name]?.trim())
   if (missing.length) return { missing, reason: 'ยังไม่ได้ตั้งค่า env ของ Core' }
   const url = validUrl(env[coreEnvNames.url]!.trim())
   if (!url) return { missing: [coreEnvNames.url], reason: 'DOOLDOO_CORE_INTERNAL_URL ต้องเป็น https บน loopback เท่านั้น' }
+  const material = [coreEnvNames.cert, coreEnvNames.key, coreEnvNames.ca]
   try {
     const client = new CoreClient({
       url, cert: env[coreEnvNames.cert]!.trim(), key: env[coreEnvNames.key]!.trim(), ca: env[coreEnvNames.ca]!.trim(),
-      servername: env.DOOLDOO_CORE_SERVERNAME?.trim() || undefined, log,
+      servername: env.DOOLDOO_CORE_SERVERNAME?.trim() || undefined, log, host: host ?? realHost(env),
     })
     client.checkMaterial()
     return { client, missing: [] }
-  } catch {
-    return { missing: [coreEnvNames.cert, coreEnvNames.key, coreEnvNames.ca], reason: 'อ่านไฟล์ใบรับรองของ Core ไม่ได้' }
+  } catch (err) {
+    if (err instanceof KeyFileError) return { missing: material, reason: err.message }
+    return { missing: material, reason: 'อ่านไฟล์ใบรับรองของ Core ไม่ได้' }
   }
 }
 
-type Options = { url: URL, cert: string, key: string, ca: string, servername?: string, log?: CoreLog }
+type Options = { url: URL, cert: string, key: string, ca: string, servername?: string, log?: CoreLog, host?: PermissionHost }
 
 export class CoreClient {
   readonly #options: Options
@@ -108,7 +113,13 @@ export class CoreClient {
 
   // โหลดใหม่เมื่อไฟล์ใบรับรองเปลี่ยน (หมุนก่อนหมดอายุ 30 วัน) โดยไม่ต้องรีสตาร์ต
   checkMaterial() {
-    const { cert, key, ca, servername } = this.#options
+    const { cert, key, ca, servername, host } = this.#options
+    // ตรวจเจ้าของ/สิทธิ์ทุกครั้งก่อนใช้ (chmod ไม่เปลี่ยน mtime จึงตรวจเฉพาะตอนไฟล์เปลี่ยนไม่พอ) ไม่ผ่าน = ไม่โหลดและไม่ใช้ agent เดิมต่อ
+    if (host) {
+      checkMaterialFile(cert, coreEnvNames.cert, 'public', host)
+      checkMaterialFile(key, coreEnvNames.key, 'key', host)
+      checkMaterialFile(ca, coreEnvNames.ca, 'public', host)
+    }
     const stamp = [cert, key, ca].map((path) => { const s = statSync(path); return `${s.mtimeMs}:${s.size}` }).join('|')
     if (!this.#agent || stamp !== this.#stamp) {
       this.#agent?.destroy()
@@ -149,6 +160,117 @@ export class CoreClient {
 
   async changeSuperUser(call: CoreCall, tenantId: string, idempotencyKey: string, body: Record<string, unknown>) {
     return this.#send('tenants.super-users', 'POST', `/tenants/${this.#uuid(tenantId)}/super-users`, { timeoutMs: 20_000, ...call }, idempotencyKey, body)
+  }
+
+  // CON-SUPPORT เข้าช่วยเหลือบริษัท (Core src/internal-api/support.ts) คำตอบ launch มี launchCode ใช้ครั้งเดียว ห้าม log/เก็บ
+  async supportTenant(call: CoreCall, tenantId: string) {
+    return this.#send('support.tenant', 'GET', `/support/tenants/${this.#uuid(tenantId)}`, call)
+  }
+
+  // FIX4-1224-B (R4-04) serviceRequestId = เฉพาะการเข้าที่ออกให้คำขอนี้ (กู้คำขอที่ค้าง launching)
+  async supportAccesses(call: CoreCall, serviceRequestId?: string) {
+    return this.#send('support.accesses', 'GET', '/support/accesses' + (serviceRequestId ? `?serviceRequestId=${this.#uuid(serviceRequestId)}` : ''), call)
+  }
+
+  async supportApprove(call: CoreCall, body: Record<string, unknown>) {
+    return this.#send('support.approve', 'POST', '/support/approvals', call, undefined, body)
+  }
+
+  async supportLaunch(call: CoreCall, body: Record<string, unknown>) {
+    return this.#send('support.launch', 'POST', '/support/launches', call, undefined, body)
+  }
+
+  // FIX-1224-B (B-8) เจ้าของรีเซ็ตรหัสผ่าน/ปิดบัญชีเจ้าหน้าที่ = ยุติทุกการเข้าช่วยเหลือที่เปิดอยู่ของคนนั้น
+  async supportStaffEnd(call: CoreCall, staffId: string, reason: 'password_reset' | 'staff_disabled') {
+    return this.#send('support.staff-end', 'POST', `/support/staff/${this.#uuid(staffId)}/access-ends`, call, undefined, { reason })
+  }
+
+  async supportEnd(call: CoreCall, accessId: string) {
+    return this.#send('support.end', 'POST', `/support/accesses/${this.#uuid(accessId)}/end`, call, undefined, {})
+  }
+
+  // SVC-REDESIGN คอนโซลผู้ให้บริการ (Core src/internal-api/admin-*.ts) สิทธิ์รายเส้นทางตรวจสดที่ Core อีกชั้น
+  async adminOverview(call: CoreCall) {
+    return this.#send('admin.overview', 'GET', '/admin/overview', call)
+  }
+
+  async adminTenants(call: CoreCall, query: Record<string, string | undefined>) {
+    const params = new URLSearchParams()
+    for (const key of ['q', 'status', 'module', 'createdFrom', 'createdTo', 'cursor', 'limit']) if (query[key]) params.set(key, query[key]!)
+    return this.#send('admin.tenants', 'GET', '/admin/tenants' + (params.size ? `?${params}` : ''), call)
+  }
+
+  async adminTenantUsage(call: CoreCall, tenantId: string) {
+    return this.#send('admin.tenant-usage', 'GET', `/admin/tenants/${this.#uuid(tenantId)}/usage`, call)
+  }
+
+  async adminTenantSuspension(call: CoreCall, tenantId: string, body: Record<string, unknown>) {
+    return this.#send('admin.tenant-suspension', 'POST', `/admin/tenants/${this.#uuid(tenantId)}/suspension`, call, undefined, body)
+  }
+
+  // FIX-1224-B (B-7) ผลของคำขอระงับ/เปิดบริษัทตามรหัสคำขอของ Service (ตรวจผลเมื่อไม่ได้คำตอบ)
+  async adminTenantSuspensionResult(call: CoreCall, serviceRequestId: string) {
+    return this.#send('admin.tenant-suspension-result', 'GET', `/admin/tenant-suspension-requests/${this.#uuid(serviceRequestId)}`, call)
+  }
+
+  async adminUsers(call: CoreCall, q: string) {
+    return this.#send('admin.users', 'GET', `/admin/users?${new URLSearchParams({ q })}`, call)
+  }
+
+  async adminUser(call: CoreCall, userId: string) {
+    return this.#send('admin.user', 'GET', `/admin/users/${this.#uuid(userId)}`, call)
+  }
+
+  async adminUserAction(call: CoreCall, userId: string, action: 'session-revocations' | 'unlock' | 'suspension', body: Record<string, unknown>) {
+    const operation = action === 'session-revocations' ? 'admin.user-sessions' : action === 'unlock' ? 'admin.user-unlock' : 'admin.user-suspension'
+    return this.#send(operation, 'POST', `/admin/users/${this.#uuid(userId)}/${action}`, call, undefined, body)
+  }
+
+  async adminSystem(call: CoreCall) {
+    return this.#send('admin.system', 'GET', '/admin/system', { timeoutMs: 5_000, ...call })
+  }
+
+  // Lead Lock 24 ธ.ค. HELP-CONTACT เรื่องที่ลูกค้าแจ้ง (Core src/internal-api/admin-helpdesk.ts) อ่าน/ตอบ: เจ้าของหรือสิทธิ์ support · ช่องทางติดต่อ: เจ้าของ
+  async helpdeskSummary(call: CoreCall) {
+    return this.#send('helpdesk.summary', 'GET', '/helpdesk/summary', { timeoutMs: 5_000, ...call })
+  }
+
+  async helpdeskTickets(call: CoreCall, query: Record<string, string | undefined>) {
+    const params = new URLSearchParams()
+    for (const key of ['status', 'tenant', 'category', 'q', 'cursor']) if (query[key]) params.set(key, query[key]!)
+    return this.#send('helpdesk.tickets', 'GET', '/helpdesk/tickets' + (params.size ? `?${params}` : ''), call)
+  }
+
+  async helpdeskTicket(call: CoreCall, ticketId: string, before?: string) {
+    // FIX2-1224-B (HELP-3) before = olderCursor ของ Core (base64url) อ่านหน้าข้อความเก่ากว่า
+    if (before !== undefined && !/^[A-Za-z0-9_-]{1,300}$/.test(before)) throw new CoreTransportError('CONFIG', 'cursor ไม่ถูกต้อง')
+    return this.#send('helpdesk.ticket', 'GET', `/helpdesk/tickets/${this.#uuid(ticketId)}${before ? `?before=${before}` : ''}`, call)
+  }
+
+  async helpdeskReply(call: CoreCall, ticketId: string, body: string, requestKey?: string) {
+    // FIX2-1224-B (HELP-6) requestKey คงที่ต่อคำตอบหนึ่งครั้ง Core คืนข้อความเดิมเมื่อส่งซ้ำ
+    return this.#send('helpdesk.reply', 'POST', `/helpdesk/tickets/${this.#uuid(ticketId)}/messages`, call, undefined, requestKey ? { body, requestKey: this.#uuid(requestKey) } : { body })
+  }
+
+  async helpdeskStatus(call: CoreCall, ticketId: string, status: 'open' | 'closed') {
+    return this.#send('helpdesk.status', 'POST', `/helpdesk/tickets/${this.#uuid(ticketId)}/status`, call, undefined, { status })
+  }
+
+  async helpdeskContact(call: CoreCall) {
+    return this.#send('helpdesk.contact', 'GET', '/helpdesk/contact', call)
+  }
+
+  async helpdeskSaveContact(call: CoreCall, body: Record<string, unknown>) {
+    return this.#send('helpdesk.contact-update', 'POST', '/helpdesk/contact', call, undefined, body)
+  }
+
+  // วันที่หมดอายุของใบรับรอง client ที่ใช้คุยกับ Core (หน้าสถานะระบบ) อ่านเฉพาะวันที่ ไม่คืนเนื้อหาใบ
+  certificateExpiry() {
+    try {
+      return new X509Certificate(readFileSync(this.#options.cert)).validTo
+    } catch {
+      return null
+    }
   }
 
   #uuid(value: string) {

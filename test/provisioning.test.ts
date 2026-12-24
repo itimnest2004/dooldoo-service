@@ -8,6 +8,7 @@ import { coreEnvNames, coreFromEnv, notConnectedMessage } from '../src/core-clie
 import type { Database } from '../src/db.ts'
 import { openDatabase } from '../src/db-target.ts'
 import { createService } from '../src/server.ts'
+import { expireDrafts, expiredMessage, sweepExpiredDrafts, systemActorName } from '../src/provisioning.ts'
 import { testPki } from './helpers/certs.ts'
 import { startCoreStub } from './helpers/core-stub.ts'
 
@@ -99,21 +100,22 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
   const login = await asDisabled('/login', 200, { username: 'prov-staff', password: staffPassword })
   const employee: Session = { cookie: login.res.headers.get('set-cookie')!.split(';')[0], csrf: login.payload.csrf }
 
-  const legacy = stub.addTenant('บริษัท Legacy ทดสอบ', 'legacy', 0)
+  // RBAC-19 ไม่มีบริษัทโหมด legacy แล้ว: บริษัท ก เป็น RBAC มี Super User หนึ่งคน (เดิมเป็นบริษัท legacy สำหรับ cutover)
+  const companyA = stub.addTenant('บริษัท ก ทดสอบ', 'rbac', 1)
   const rbacTenant = stub.addTenant('บริษัท RBAC ทดสอบ', 'rbac', 2)
   rbacTenant.rbacRevision = 4
   // RBAC-404 เป้าหมายต้องเป็นสมาชิกของบริษัทตามรายชื่อจาก Core: เพิ่มสมาชิกใน stub ให้ (ถอน = เป็น Super User อยู่แล้ว)
   const addMember = (tenantId: string, over: Json = {}) => {
     const userId: string = over.userId ?? randomUUID()
-    const list = stub.members.get(tenantId) ?? { rbacMode: stub.tenants.get(tenantId)?.rbacMode ?? 'legacy', items: [] }
+    const list = stub.members.get(tenantId) ?? { rbacMode: stub.tenants.get(tenantId)?.rbacMode ?? 'rbac', items: [] }
     list.items.push({ displayName: `สมาชิก ${userId.slice(0, 4)}`, status: 'active', isSuperUser: false, roles: [], ...over, userId })
     stub.members.set(tenantId, list)
     return userId
   }
   const draftBody = (extra: Json = {}) => {
     const body: Json = {
-      operation: 'assign_super_user', tenantId: legacy.tenantId, expectedRbacRevision: 0,
-      confirmationRef: randomUUID(), reason: 'ทดสอบ cutover บริษัทสังเคราะห์', ...extra,
+      operation: 'assign_super_user', tenantId: companyA.tenantId, expectedRbacRevision: 0,
+      confirmationRef: randomUUID(), reason: 'ทดสอบแต่งตั้ง Super User บริษัทสังเคราะห์', ...extra,
     }
     if (body.userId === undefined) body.userId = addMember(body.tenantId, { isSuperUser: body.operation === 'revoke_super_user' })
     return body
@@ -128,7 +130,7 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
     assert.equal(status.message, notConnectedMessage)
     assert.deepEqual(status.missing, Object.values(coreEnvNames))
     assert.equal((await asDisabled('/provision/tenants', 503, undefined, ownerOnDisabled)).payload.error, notConnectedMessage)
-    await asDisabled('/provision/tenants/' + legacy.tenantId, 503, undefined, ownerOnDisabled)
+    await asDisabled('/provision/tenants/' + companyA.tenantId, 503, undefined, ownerOnDisabled)
     await asDisabled('/provision/drafts', 200, undefined, ownerOnDisabled)
     await asDisabled('/provision/drafts', 503, { operation: 'create_tenant', companyName: 'X', vatRate: '7', initialSuperUserId: randomUUID(), confirmationRef: randomUUID(), reason: 'ทดสอบ' }, ownerOnDisabled)
     assert.equal(stub.seen.length, before)
@@ -152,7 +154,7 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
         { userId: randomUUID(), displayName: 'คุณพนักงาน', status: 'active', isSuperUser: false, roles: [], overrides: [{ scope: 'group:sales' }] },
       ],
     })
-    stub.members.set(legacy.tenantId, { rbacMode: 'legacy', items: [{ userId: randomUUID(), displayName: 'คุณเดิม', status: 'active', isSuperUser: false, roles: [], legacyAdmin: true }] })
+    stub.members.set(companyA.tenantId, { rbacMode: 'rbac', items: [{ userId: randomUUID(), displayName: 'คุณเดิม', status: 'active', isSuperUser: false, roles: [], legacyAdmin: true }] })
     const before = stub.seen.length
     const view = (await api(`/provision/tenants/${rbacTenant.tenantId}/members`, 200, undefined, owner)).payload
     assert.deepEqual(Object.keys(view).sort(), ['items', 'nextCursor', 'rbacMode'])
@@ -164,22 +166,23 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
     assert.equal(seen.headers['x-service-session'], ownerToken)
     // staff อ่านได้ (Core ตรวจ session ของ staff เองและให้เฉพาะเส้นทางนี้) แต่ส่วนอื่นของ provisioning ยังเฉพาะ owner
     employeeToken = employee.cookie.split('=')[1]
-    const staffView = (await api(`/provision/tenants/${legacy.tenantId}/members`, 200, undefined, employee)).payload
-    assert.equal(staffView.rbacMode, 'legacy')
+    const staffView = (await api(`/provision/tenants/${companyA.tenantId}/members`, 200, undefined, employee)).payload
+    assert.equal(staffView.rbacMode, 'rbac')
     assert.deepEqual(staffView.items[0].roles, [])
-    assert.equal(staffView.items[0].legacyAdmin, true)
-    await api(`/provision/tenants/${legacy.tenantId}`, 403, undefined, employee)
+    assert.equal(staffView.items[0].isSuperUser, false)
+    assert.ok(!('legacyAdmin' in staffView.items[0]), 'RBAC-19 ไม่ส่งธง legacyAdmin ต่อ แม้ Core ส่งมา')
+    await api(`/provision/tenants/${companyA.tenantId}`, 403, undefined, employee)
     await api(`/provision/tenants/${randomUUID()}/members`, 404, undefined, owner)
     await api('/provision/tenants/not-a-uuid/members', 400, undefined, owner)
-    await api(`/provision/tenants/${legacy.tenantId}/members?cursor=a%20b`, 400, undefined, owner)
-    await api(`/provision/tenants/${legacy.tenantId}/members`, 401)
+    await api(`/provision/tenants/${companyA.tenantId}/members?cursor=a%20b`, 400, undefined, owner)
+    await api(`/provision/tenants/${companyA.tenantId}/members`, 401)
     // ไม่มีเส้นทางเขียน: POST ไปที่ members ได้ 404 และไม่ถึง Core
     const sent = stub.seen.length
-    await api(`/provision/tenants/${legacy.tenantId}/members`, 404, { userId: randomUUID(), role: 'super_user' }, owner)
-    await api(`/provision/tenants/${legacy.tenantId}/members`, 403, { userId: randomUUID() }, employee)
+    await api(`/provision/tenants/${companyA.tenantId}/members`, 404, { userId: randomUUID(), role: 'super_user' }, owner)
+    await api(`/provision/tenants/${companyA.tenantId}/members`, 403, { userId: randomUUID() }, employee)
     assert.equal(stub.seen.length, sent)
     assert.ok(stub.seen.slice(before).every((request) => request.method === 'GET'))
-    await asDisabled(`/provision/tenants/${legacy.tenantId}/members`, 503, undefined, ownerOnDisabled)
+    await asDisabled(`/provision/tenants/${companyA.tenantId}/members`, 503, undefined, ownerOnDisabled)
   })
 
   await t.test('รายชื่อบริษัทมีค้นหา และรายละเอียดแสดงโหมด RBAC กับจำนวน Super User จาก Core', async () => {
@@ -187,22 +190,22 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
     assert.ok(all.items.length >= 2)
     const found = (await api('/provision/tenants?q=RBAC', 200, undefined, owner)).payload
     assert.deepEqual(found.items.map((i: Json) => i.tenantId), [rbacTenant.tenantId])
-    const detail = (await api('/provision/tenants/' + legacy.tenantId, 200, undefined, owner)).payload
-    assert.equal(detail.rbacMode, 'legacy')
-    assert.equal(detail.activeSuperUserCount, 0)
+    const detail = (await api('/provision/tenants/' + companyA.tenantId, 200, undefined, owner)).payload
+    assert.equal(detail.rbacMode, 'rbac')
+    assert.equal(detail.activeSuperUserCount, 1)
     assert.deepEqual(detail.tenant.entitlements, { hr: false, payroll: false, transportation: false })
     await api('/provision/tenants/' + randomUUID(), 404, undefined, owner)
     await api('/provision/tenants/not-a-uuid', 400, undefined, owner)
   })
 
-  await t.test('ร่างต้องมีเหตุผล/UUID ถูกต้อง และถอนในโหมด legacy ไม่ได้', async () => {
+  await t.test('ร่างต้องมีเหตุผล/UUID ถูกต้อง และถอนผู้ที่ไม่ใช่ Super User ไม่ได้', async () => {
     await api('/provision/drafts', 400, draftBody({ reason: '  ' }), owner)
     await api('/provision/drafts', 400, draftBody({ reason: 'a\u0007b' }), owner)
     await api('/provision/drafts', 400, draftBody({ userId: 'x' }), owner)
     await api('/provision/drafts', 400, draftBody({ confirmationRef: '' }), owner)
     await api('/provision/drafts', 400, draftBody({ expectedRbacRevision: -1 }), owner)
     await api('/provision/drafts', 400, draftBody({ operation: 'suspend_tenant' }), owner)
-    await api('/provision/drafts', 409, draftBody({ operation: 'revoke_super_user' }), owner)
+    await api('/provision/drafts', 409, draftBody({ operation: 'revoke_super_user', userId: addMember(companyA.tenantId) }), owner)
     await api('/provision/drafts', 400, { operation: 'create_tenant', companyName: 'บ', vatRate: '101', initialSuperUserId: randomUUID(), confirmationRef: randomUUID(), reason: 'ทดสอบ' }, owner)
     await api('/provision/drafts', 400, { operation: 'create_tenant', companyName: 'บ', vatRate: '7', taxId: '123', initialSuperUserId: randomUUID(), confirmationRef: randomUUID(), reason: 'ทดสอบ' }, owner)
     assert.equal((await api('/provision/drafts', 200, undefined, owner)).payload.length, 0)
@@ -250,7 +253,7 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
     assert.deepEqual(timeline.map((e) => e.action), ['draft_created', 'submit', 'result', 'approval_checked', 'approval_checked', 'retry', 'executed'])
     assert.equal(timeline.at(-1)!.outcome, 'executed')
     assert.equal(timeline.at(-1)!.core_request_id, done.draft.coreRequestId)
-    const detail = (await api('/provision/tenants/' + legacy.tenantId, 200, undefined, owner)).payload
+    const detail = (await api('/provision/tenants/' + companyA.tenantId, 200, undefined, owner)).payload
     assert.equal(detail.rbacMode, 'rbac')
     assert.equal(detail.drafts.some((d: Json) => d.id === draft.id && d.status === 'executed'), true)
   })
@@ -440,5 +443,107 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
     assert.equal(tenantRows.rows[0].n, 0)
     const text = consoleLines.join('\n')
     for (const secret of [ownerToken, ownerPassword, 'PRIVATE KEY', '0105500000000']) assert.ok(!text.includes(secret))
+  })
+
+  // RBAC-902 (RBAC-11 L-6) อยู่ท้ายสุด เพื่อไม่เปลี่ยนจำนวนแถว audit ที่เทสต์ก่อนหน้านับ
+  await t.test('RBAC-902 L-6: GET ไม่เขียน/ไม่สร้าง audit ร่างหมดอายุแสดงถูกและใช้ไม่ได้ งานกวาดไม่ซ้ำ ไม่แตะ submitting/unconfirmed', async () => {
+    const taxId = '0105500000019'
+    const tenant = stub.addTenant('บริษัท L6 ทดสอบ', 'rbac', 2)
+    tenant.rbacRevision = 3
+    const stale = (await api('/provision/drafts', 200, draftBody({ tenantId: tenant.tenantId, expectedRbacRevision: 3 }), owner)).payload
+    approve(stale)
+    const created = (await api('/provision/drafts', 200, {
+      operation: 'create_tenant', companyName: 'บริษัท L6 สร้างใหม่ทดสอบ', taxId, vatRate: '7', initialSuperUserId: randomUUID(),
+      confirmationRef: randomUUID(), reason: 'ทดสอบ L-6',
+    }, owner)).payload
+    const ids = [stale.id, created.id]
+    await db.query(`UPDATE dooldoo_service.provision_draft SET expires_at = now() - interval '1 minute' WHERE id = ANY($1::uuid[])`, [ids])
+
+    const snapshot = async () => ({
+      audit: (await db.query(`SELECT count(*)::int AS n, coalesce(max(id), 0)::text AS last FROM dooldoo_service.provision_audit`)).rows[0],
+      drafts: (await db.query(`SELECT id, status, payload, updated_at::text, xmin::text FROM dooldoo_service.provision_draft WHERE id = ANY($1::uuid[]) ORDER BY id`, [ids])).rows,
+    })
+    const before = await snapshot()
+    // อ่านซ้ำทุกเส้นทาง GET ที่เคยเรียก expireStale สองรอบ
+    for (let round = 0; round < 2; round++) {
+      const list = (await api('/provision/drafts', 200, undefined, owner)).payload as Json[]
+      for (const id of ids) assert.equal(list.find((d) => d.id === id)?.status, 'expired')
+      const detail = (await api(`/provision/tenants/${tenant.tenantId}`, 200, undefined, owner)).payload
+      assert.equal(detail.drafts.find((d: Json) => d.id === stale.id).status, 'expired')
+      for (const id of ids) {
+        const one = (await api(`/provision/drafts/${id}`, 200, undefined, owner)).payload
+        assert.equal(one.draft.status, 'expired')
+        assert.equal(one.handoff, null, 'ร่างหมดอายุไม่คืนข้อมูลส่งผู้อนุมัติ')
+        assert.ok(!JSON.stringify(one).includes(taxId), 'ผลอ่านร่างหมดอายุไม่มีเลขภาษี')
+      }
+      assert.ok(!JSON.stringify(list).includes(taxId))
+    }
+    const createdView = (await api(`/provision/drafts/${created.id}`, 200, undefined, owner)).payload
+    assert.equal(createdView.draft.summary.taxIdProvided, true)
+    assert.deepEqual(await snapshot(), before, 'GET ไม่เปลี่ยนแถวร่าง (xmin/updated_at/status) และไม่เพิ่ม audit')
+    assert.ok(before.drafts.every((d: Json) => d.status !== 'expired'), 'ฐานยังไม่ถูกกวาด')
+
+    // จุดเขียน: ส่ง/ยกเลิก/ตรวจอนุมัติ/เปลี่ยนเป้าหมาย ร่างเลยเวลาไม่ได้ และไม่เรียก Core
+    const seen = stub.seen.length
+    assert.match((await submit(stale.id, 409)).payload.error, /หมดอายุ/)
+    assert.equal(stub.seen.length, seen, 'ไม่ส่งร่างหมดอายุไป Core')
+    const expiredAudit = (id: string) => db.query(`SELECT staff_id, staff_name, detail FROM dooldoo_service.provision_audit WHERE draft_id = $1 AND action = 'expired'`, [id])
+    let rows = (await expiredAudit(stale.id)).rows
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].staff_name, systemActorName)
+    assert.deepEqual({ by: rows[0].detail.by, trigger: rows[0].detail.trigger }, { by: 'system', trigger: 'submit' })
+    // ส่งซ้ำ / ตรวจอนุมัติ / ยกเลิก / งานกวาด หลังหมดอายุแล้ว ไม่เพิ่ม audit expired ซ้ำ
+    assert.match((await submit(stale.id, 409)).payload.error, /ปิดแล้ว/)
+    await api(`/provision/drafts/${stale.id}/check`, 409, {}, owner)
+    await api(`/provision/drafts/${stale.id}/cancel`, 409, { reason: 'ลองยกเลิก' }, owner)
+    await api(`/provision/drafts/${stale.id}/retarget`, 409, { userId: randomUUID(), confirmationRef: randomUUID(), reason: 'ลองเปลี่ยน' }, owner)
+    assert.equal(await expireDrafts(client, 'job', { id: stale.id, by: { id: randomUUID(), display_name: 'x', username: 'x', role: 'owner' } }), 0)
+    assert.equal((await expiredAudit(stale.id)).rows.length, 1)
+    assert.equal(stub.seen.length, seen)
+
+    // ยกเลิกร่างที่พ้นเวลา = ปิดเป็น expired (ไม่ใช่ cancelled) และล้าง taxId
+    assert.match((await api(`/provision/drafts/${created.id}/cancel`, 409, { reason: 'ยกเลิก' }, owner)).payload.error, /หมดอายุ/)
+    const createdRow = (await db.query(`SELECT status, payload FROM dooldoo_service.provision_draft WHERE id = $1`, [created.id])).rows[0]
+    assert.equal(createdRow.status, 'expired')
+    assert.equal('taxId' in createdRow.payload, false)
+    assert.equal(createdRow.payload.taxIdProvided, true)
+    rows = (await expiredAudit(created.id)).rows
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].detail.trigger, 'cancel')
+
+    // ไม่แตะ submitting/unconfirmed แม้ expires_at ผ่านไปแล้ว: เก็บ taxId/attempt ไว้ตรวจผลกับ Core
+    const sending = (await api('/provision/drafts', 200, {
+      operation: 'create_tenant', companyName: 'บริษัท L6 กำลังส่งทดสอบ', taxId, vatRate: '7', initialSuperUserId: randomUUID(),
+      confirmationRef: randomUUID(), reason: 'ทดสอบ L-6 submitting',
+    }, owner)).payload
+    const unsure = (await api('/provision/drafts', 200, {
+      operation: 'create_tenant', companyName: 'บริษัท L6 ไม่ชัดเจนทดสอบ', taxId, vatRate: '7', initialSuperUserId: randomUUID(),
+      confirmationRef: randomUUID(), reason: 'ทดสอบ L-6 unconfirmed',
+    }, owner)).payload
+    await db.query(`UPDATE dooldoo_service.provision_draft SET status = 'submitting', last_attempt_id = gen_random_uuid(), last_attempt_at = now(), attempt_count = 1, expires_at = now() - interval '1 minute' WHERE id = $1`, [sending.id])
+    await db.query(`UPDATE dooldoo_service.provision_draft SET status = 'unconfirmed', maybe_sent = true, attempt_count = 1, expires_at = now() - interval '1 minute' WHERE id = $1`, [unsure.id])
+    // ร่างเลยเวลาอีกหนึ่งรายการให้งานกวาดของระบบเปลี่ยน
+    const lone = (await api('/provision/drafts', 200, draftBody({ tenantId: tenant.tenantId, expectedRbacRevision: 3 }), owner)).payload
+    await db.query(`UPDATE dooldoo_service.provision_draft SET expires_at = now() - interval '1 minute' WHERE id = $1`, [lone.id])
+    const keep = async () => (await db.query(`SELECT id, status, payload, maybe_sent, last_attempt_id, attempt_count, updated_at::text FROM dooldoo_service.provision_draft WHERE id = ANY($1::uuid[]) ORDER BY id`, [[sending.id, unsure.id]])).rows
+    const kept = await keep()
+    assert.ok(await sweepExpiredDrafts(db) >= 1)
+    assert.equal(await sweepExpiredDrafts(db), 0, 'กวาดซ้ำไม่มีอะไรเปลี่ยน')
+    assert.deepEqual(await keep(), kept, 'งานกวาดไม่แตะ submitting/unconfirmed')
+    assert.ok(kept.every((row: Json) => row.payload.taxId === taxId))
+    rows = (await expiredAudit(lone.id)).rows
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].detail.trigger, 'job')
+    assert.equal(rows[0].detail.triggeredBy, undefined, 'งานระบบไม่ผูกกับผู้ใช้')
+    for (const id of [sending.id, unsure.id]) {
+      assert.equal((await expiredAudit(id)).rows.length, 0)
+      const view = (await api(`/provision/drafts/${id}`, 200, undefined, owner)).payload
+      assert.notEqual(view.draft.status, 'expired')
+    }
+    // ร่าง unconfirmed ที่เลยเวลายังส่งซ้ำด้วยคีย์เดิมได้ (ไม่ถูกตัดว่าหมดอายุ)
+    const resend = await submit(unsure.id, 200)
+    assert.notEqual(resend.payload.message, expiredMessage)
+    assert.notEqual(resend.payload.draft.status, 'expired')
+    assert.equal(stub.seen.filter((r) => r.headers['idempotency-key'] === unsure.idempotencyKey).length, 1)
   })
 })

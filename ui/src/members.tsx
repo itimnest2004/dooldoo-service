@@ -6,9 +6,10 @@ import { ApiError, Chip, EmptyState, Icon, Skeleton, api } from './common.tsx'
 
 type Role = { roleId: string, name: string, system: boolean }
 export type Member = {
-  userId: string, displayName: string, status: 'active' | 'disabled' | 'suspended' | 'removed' | 'unknown', isSuperUser: boolean, roles: Role[], legacyAdmin?: boolean,
+  userId: string, displayName: string, status: 'active' | 'disabled' | 'suspended' | 'removed' | 'unknown', isSuperUser: boolean, roles: Role[],
 }
-type Page = { rbacMode: 'rbac' | 'legacy' | 'unknown', items: Member[], nextCursor: string | null }
+// RBAC-19 ไม่มีโหมด legacy แล้ว (ทุกบริษัทเป็น RBAC)
+type Page = { rbacMode: 'rbac' | 'unknown', items: Member[], nextCursor: string | null }
 
 const statusLabel: Record<Member['status'], { label: string, tone: 'allowed' | 'denied' | 'pending' | 'bad' }> = {
   active: { label: 'ใช้งาน', tone: 'allowed' },
@@ -21,8 +22,7 @@ const statusLabel: Record<Member['status'], { label: string, tone: 'allowed' | '
 export const shortId = (id: string) => id.slice(0, 8)
 export const memberName = (member: Pick<Member, 'displayName'>) => member.displayName || 'ไม่มีชื่อที่แสดง'
 
-function Roles({ member, mode }: { member: Member, mode: Page['rbacMode'] }) {
-  if (mode === 'legacy') return member.legacyAdmin ? <Chip tone="pending">ผู้ดูแลแบบเดิม</Chip> : <span className="meta">สิทธิ์แบบเดิม</span>
+function Roles({ member }: { member: Member, mode: Page['rbacMode'] }) {
   if (!member.roles.length) return <span className="meta">ไม่มีบทบาท</span>
   return <span className="role-list">{member.roles.map((role) => <span key={role.roleId} className={role.system ? 'role-tag system' : 'role-tag'}>{role.name}</span>)}</span>
 }
@@ -65,12 +65,11 @@ export function TenantMembers({ tenantId, companyName, onSessionEnd }: { tenantI
     {page && <>
       <p className="list-meta" aria-live="polite">
         {page.items.length} คน{page.nextCursor ? ' (ยังมีต่อ)' : ''}
-        {page.rbacMode === 'rbac' ? ` · Super User ${superCount} คน` : page.rbacMode === 'legacy' ? ' · ระบบสิทธิ์แบบเดิม (ยังไม่มีบทบาท)' : ''}
+        {page.rbacMode === 'rbac' ? ` · Super User ${superCount} คน` : ''}
       </p>
-      {page.rbacMode === 'legacy' && <p className="hint">บริษัทยังใช้ระบบสิทธิ์แบบเดิม ผู้ใช้ใช้สิทธิ์รายเมนูแบบเดิม จึงแสดงเพียงว่าใครเป็นผู้ดูแลแบบเดิม (แก้ไขข้อมูลบริษัทได้)</p>}
       {page.items.length === 0 ? <EmptyState icon="users" title="ยังไม่มีผู้ใช้ในบริษัทนี้" /> : <>
         <table className="member-table">
-          <thead><tr><th scope="col">ผู้ใช้</th><th scope="col">สถานะ</th><th scope="col">Super User</th><th scope="col">{page.rbacMode === 'legacy' ? 'สิทธิ์' : 'บทบาท'}</th></tr></thead>
+          <thead><tr><th scope="col">ผู้ใช้</th><th scope="col">สถานะ</th><th scope="col">Super User</th><th scope="col">บทบาท</th></tr></thead>
           <tbody>{page.items.map((member) => <tr key={member.userId}>
             <td><strong>{member.displayName || 'ไม่มีชื่อที่แสดง'}</strong><span className="code block" title="รหัสบัญชี 8 ตัวแรก">#{shortId(member.userId)}</span></td>
             <td><Chip tone={statusLabel[member.status].tone}>{statusLabel[member.status].label}</Chip></td>
@@ -105,7 +104,7 @@ export function pickProblem(member: Pick<Member, 'status' | 'isSuperUser'>, oper
     if (mode === 'rbac' && member.isSuperUser) return 'เป็น Super User อยู่แล้ว'
     return undefined
   }
-  if (mode !== 'rbac') return 'บริษัทยังใช้ระบบสิทธิ์แบบเดิม ถอนไม่ได้'
+  if (mode !== 'rbac') return 'ยังอ่านข้อมูลสิทธิ์ของบริษัทจาก Core ไม่ได้ ถอนไม่ได้'
   return member.isSuperUser ? undefined : 'ไม่ได้เป็น Super User'
 }
 

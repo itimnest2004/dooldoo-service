@@ -12,6 +12,17 @@ export type Staff = {
   username: string
   display_name: string
   role: 'owner' | 'staff'
+  // CON-ADMIN สิทธิ์เพิ่มแยกจาก role (CON-SUPPORT ใช้ 'support' / 'support_approver')
+  permissions?: StaffPermission[]
+  password_must_change?: boolean
+}
+
+// SVC-REDESIGN customer_admin (จัดการบัญชีลูกค้า) · customer_approver (อนุมัติระงับ/เปิดบริษัท คนละคนกับผู้ขอ)
+export const staffPermissions = ['support', 'support_approver', 'customer_admin', 'customer_approver'] as const
+export type StaffPermission = (typeof staffPermissions)[number]
+
+export function hasPermission(staff: Pick<Staff, 'permissions'>, permission: StaffPermission) {
+  return staff.permissions?.includes(permission) === true
 }
 
 export function equalSecret(left: string, right: string) {
@@ -82,7 +93,7 @@ export async function createSession(db: Queryable, staff: Staff) {
 
 export async function getSession(db: Queryable, token: string, locking = false) {
   if (!token) return undefined
-  const select = `SELECT a.id, a.username, a.display_name, a.role, s.csrf_token
+  const select = `SELECT a.id, a.username, a.display_name, a.role, a.permissions, a.password_must_change, s.csrf_token
     FROM dooldoo_service.session s JOIN dooldoo_service.staff a ON a.id = s.staff_id
     WHERE s.token_hash = $1 AND s.expires_at > now() AND a.disabled_at IS NULL`
   const { rows } = await db.query<Staff & { csrf_token: string }>(locking ? select + ' FOR SHARE OF a' : select, [token])
@@ -94,7 +105,7 @@ export async function addStaff(db: Queryable, body: Record<string, unknown>, rol
   const name = requiredText(body.displayName, 'ชื่อเจ้าหน้าที่', 120)
   const { rows } = await db.query<Staff>(
     `INSERT INTO dooldoo_service.staff (username, display_name, password_hash, role)
-     VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id, username, display_name, role`,
+     VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id, username, display_name, role, permissions`,
     [username, name, passwordHash, role],
   )
   if (!rows[0]) throw new HttpError('มีบัญชีนี้แล้ว', 409)

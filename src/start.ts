@@ -2,6 +2,7 @@ import { database } from './db.ts'
 import { openDatabase, type Target } from './db-target.ts'
 import { coreFromEnv } from './core-client.ts'
 import { createService } from './server.ts'
+import { sweepExpiredDrafts } from './provisioning.ts'
 
 const target = process.argv[2] as Target
 
@@ -22,16 +23,26 @@ try {
   if (setupToken && setupToken.length < 32) throw new Error('SERVICE_SETUP_TOKEN ต้องมีอย่างน้อย 32 ตัวอักษร')
   const pool = await openDatabase(target)
   const core = coreFromEnv()
-  if (!core.client) console.warn('ยังไม่ได้เชื่อมต่อ Core: ปิดส่วนจัดการบริษัทและ Super User')
-  const server = createService(database(pool), { origin, setupToken, core })
+  if (!core.client) console.warn(`ยังไม่ได้เชื่อมต่อ Core: ปิดส่วนจัดการบริษัทและ Super User (${core.reason ?? 'ตั้งค่าไม่ครบ'})`)
+  const db = database(pool)
+  const server = createService(db, { origin, setupToken, core })
+  // RBAC-902 L-6 งานกวาดร่างหมดอายุของระบบ (GET ไม่เขียนแล้ว) ทุก 5 นาที ไม่ log รายละเอียดร่าง
+  const sweep = () => sweepExpiredDrafts(db).catch(() => console.error('กวาดร่างหมดอายุไม่สำเร็จ จะลองใหม่รอบถัดไป'))
+  const sweeper = setInterval(sweep, 5 * 60_000)
+  sweeper.unref()
+  void sweep()
   server.on('error', () => {
     console.error('เปิดคอนโซลไม่ได้ ตรวจสอบพอร์ตของบริการ')
+    clearInterval(sweeper)
     process.exitCode = 1
     void pool.end()
   })
   server.listen(port, '127.0.0.1', () => console.log(`เปิดคอนโซลแล้ว (พอร์ต ${port})`))
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.once(signal, () => server.close(() => void pool.end()))
+    process.once(signal, () => {
+      clearInterval(sweeper)
+      server.close(() => void pool.end())
+    })
   }
 } catch (err) {
   console.error('เปิดคอนโซลไม่สำเร็จ', err instanceof Error && !('code' in err) ? err.message : '')

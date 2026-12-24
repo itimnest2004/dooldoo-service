@@ -52,7 +52,8 @@ test('RBAC-902 L-5: SQL ล้างด้วย payload - taxId เฉพาะ
 test('RBAC-902 L-5: ทุก UPDATE ที่ปิดร่างล้าง taxId ในคำสั่งเดียวกัน และ UPDATE ที่ไม่ปิดร่างไม่ล้าง', () => {
   const source = readFileSync(new URL('../src/provisioning.ts', import.meta.url), 'utf8')
   const updates = [...source.matchAll(/`\s*UPDATE dooldoo_service\.provision_draft\s+SET status = ([^,\n]+),([\s\S]*?)`/g)]
-  assert.ok(updates.length >= 7, `พบ UPDATE ${updates.length} คำสั่ง`)
+  // RBAC-902 L-6 รวม UPDATE หมดอายุสองจุดเดิม (กวาดตอน GET / ตอนส่ง) เป็นคำสั่งเดียวใน expireDrafts จึงเหลือ 6 คำสั่ง ปิดร่าง 5
+  assert.ok(updates.length >= 6, `พบ UPDATE ${updates.length} คำสั่ง`)
   let closing = 0
   for (const [statement, target, rest] of updates) {
     const literal = /^'(\w+)'$/.exec(target.trim())?.[1]
@@ -65,5 +66,5 @@ test('RBAC-902 L-5: ทุก UPDATE ที่ปิดร่างล้าง 
     const expected = literal ? '${scrubTaxIdSql()}' : `\${scrubTaxIdSql(${target.trim() === '$2' ? "'$2::text'" : target.trim().replace(/^\$\{(.*)\}$/, '$1')})}`
     assert.ok(rest.includes(expected), `UPDATE status = ${target.trim()} ต้องมี ${expected}`)
   }
-  assert.equal(closing, 6)
+  assert.equal(closing, 5)
 })

@@ -36,7 +36,8 @@ test('RBAC-11 M-2: ข้อมูลบริษัทจาก Core ผ่า�
   }
   const view = tenantSummaryView(leaked)
   assert.deepEqual(Object.keys(view).sort(), ['companyName', 'entitlements', 'status', 'tenantCode', 'tenantId'])
-  assert.deepEqual(view.entitlements, { hr: true, payroll: false, transportation: false })
+  // MOD-HR-1224 HR รวมเงินเดือน: hr จริง = ทั้งคู่ (ค่า 'yes' ที่ไม่ใช่ boolean ไม่นับ)
+  assert.deepEqual(view.entitlements, { hr: true, payroll: true, transportation: false })
   assert.equal(view.companyName, 'บริษัท ทดสอบ')
   const detail = tenantDetailView({
     tenant: leaked, rbacMode: 'rbac', rbacRevision: 3, activeSuperUserCount: 1, schema: 'tenant_x', requestId: 'r',
@@ -57,4 +58,12 @@ test('RBAC-11 L: revision และค่าที่เข้า log ต้อ�
   assert.equal(safeCode('X\ninjected=1'), undefined)
   assert.equal(safeRequestId('req-1:abc'), 'req-1:abc')
   assert.equal(safeRequestId('a b\nfake log'), undefined)
+})
+
+test('MOD-HR-1224: payload ที่มีรหัส HR หรือเงินเดือนตัวเดียวแสดงเป็นโมดูล HR ทั้งคู่', () => {
+  const view = (entitlements: Record<string, unknown>) => tenantSummaryView({ tenantId: randomUUID(), entitlements }).entitlements
+  assert.deepEqual(view({ payroll: true }), { hr: true, payroll: true, transportation: false })
+  assert.deepEqual(view({ hr: true }), { hr: true, payroll: true, transportation: false })
+  assert.deepEqual(view({ payroll: 'yes', transportation: true }), { hr: false, payroll: false, transportation: true })
+  assert.deepEqual(view({}), { hr: false, payroll: false, transportation: false })
 })

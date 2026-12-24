@@ -9,6 +9,10 @@ import { changeEntitlement, dashboard, decideRequest, history } from './entitlem
 import { HttpError, uuid } from './input.ts'
 import { coreEnvNames } from './core-client.ts'
 import { provisionGet, provisionPost, type CoreLink } from './provisioning.ts'
+import { adminGet, adminPost, requireActiveStaff, staffList } from './admin.ts'
+import { endStaffSupport, supportGet, supportPost } from './support.ts'
+import { consoleGet, consolePost } from './console.ts'
+import { helpdeskBodyLimit, helpdeskGet, helpdeskPost } from './helpdesk.ts' // Lead Lock 24 ธ.ค. HELP-CONTACT
 
 type Options = { origin: string, setupToken?: string, core?: CoreLink }
 const dist = new URL('../ui/dist/', import.meta.url)
@@ -18,7 +22,7 @@ function send(res: ServerResponse, body: unknown, status = 200) {
   res.end(JSON.stringify(body))
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(req: IncomingMessage, limit = 8192): Promise<Record<string, unknown>> { // Lead Lock 24 ธ.ค. HELP-CONTACT limit (ค่าเดิม 8 KiB)
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
     throw new HttpError('กรุณาส่งข้อมูลแบบ JSON', 415)
   }
@@ -26,7 +30,7 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   let size = 0
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length
-    if (size > 8192) {
+    if (size > limit) {
       req.resume()
       throw new HttpError('ข้อมูลคำขอใหญ่เกินไป', 413)
     }
@@ -43,7 +47,7 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 
 function publicStaff(staff: Staff): Staff {
   const { id, username, display_name, role } = staff
-  return { id, username, display_name, role }
+  return { id, username, display_name, role, permissions: staff.permissions ?? [], password_must_change: staff.password_must_change === true }
 }
 
 function requireOwner(staff: Staff) {
@@ -52,13 +56,13 @@ function requireOwner(staff: Staff) {
 
 async function staticFile(req: IncomingMessage, res: ServerResponse, path: string) {
   if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError('ไม่รองรับวิธีส่งคำขอนี้', 405)
-  const file = path === '/' ? 'index.html' : /^\/assets\/[\w.-]+\.(?:js|css)$/.test(path) ? path.slice(1) : ''
+  const file = path === '/' ? 'index.html' : /^\/assets\/[\w.-]+\.(?:js|css|png)$/.test(path) ? path.slice(1) : ''
   if (!file) throw new HttpError('ไม่พบหน้านี้', 404)
   const data = await readFile(new URL(file, dist)).catch(() => {
     throw new HttpError('ไม่พบไฟล์หน้าจอ กรุณาสร้างด้วย npm run build', 404)
   })
-  const contentType = file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html'
-  res.writeHead(200, { 'Content-Type': `${contentType}; charset=utf-8` })
+  const contentType = file.endsWith('.js') ? 'text/javascript; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : file.endsWith('.png') ? 'image/png' : 'text/html; charset=utf-8'
+  res.writeHead(200, { 'Content-Type': contentType })
   res.end(req.method === 'HEAD' ? undefined : data)
 }
 
@@ -88,7 +92,28 @@ export function createService(db: Database, { origin, setupToken, core = { missi
         }
         const staff = await getSession(db, token)
         if (!staff) throw new HttpError('กรุณาเข้าสู่ระบบ', 401)
+        requireActiveStaff(staff, 'GET', path)
         if (path === '/api/dashboard') return send(res, await dashboard(db))
+        const admin = await adminGet(db, staff, path, url.searchParams)
+        if (admin !== undefined) return send(res, admin)
+        // CON-SUPPORT เข้าช่วยเหลือบริษัท (ตรวจสิทธิ์ support/support_approver ใน src/support.ts)
+        if (path.startsWith('/api/support/')) {
+          const found = await supportGet({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, url.searchParams)
+          if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+          return send(res, found)
+        }
+        // SVC-REDESIGN คอนโซลใหม่ (src/console.ts) สิทธิ์รายเส้นทางตรวจในไฟล์นั้น และ Core ตรวจซ้ำ
+        if (path.startsWith('/api/console/')) {
+          const found = await consoleGet({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, url.searchParams)
+          if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+          return send(res, found)
+        }
+        // Lead Lock 24 ธ.ค. HELP-CONTACT เรื่องที่ลูกค้าแจ้ง/ช่องทางติดต่อ (src/helpdesk.ts ตรวจสิทธิ์ และ Core ตรวจซ้ำ)
+        if (path.startsWith('/api/helpdesk/')) {
+          const found = await helpdeskGet({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, url.searchParams)
+          if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+          return send(res, found)
+        }
         if (path.startsWith('/api/provision/')) {
           const found = await provisionGet({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, url.searchParams)
           if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
@@ -98,8 +123,7 @@ export function createService(db: Database, { origin, setupToken, core = { missi
         if (company) return send(res, await history(db, company[1]))
         if (path === '/api/staff') {
           requireOwner(staff)
-          const { rows } = await db.query('SELECT id, username, display_name, role, disabled_at FROM dooldoo_service.staff ORDER BY username')
-          return send(res, rows)
+          return send(res, await staffList(db))
         }
         throw new HttpError('ไม่พบเส้นทางนี้', 404)
       }
@@ -107,7 +131,7 @@ export function createService(db: Database, { origin, setupToken, core = { missi
       if (req.headers.origin !== origin || req.headers['x-service-request'] !== '1') {
         throw new HttpError('แหล่งที่มาของคำขอไม่ถูกต้อง', 403)
       }
-      const body = await readJson(req)
+      const body = await readJson(req, path.startsWith('/api/helpdesk/') ? helpdeskBodyLimit : undefined) // Lead Lock 24 ธ.ค. HELP-CONTACT
       if (path === '/api/login' || path === '/api/setup') {
         const address = req.socket.remoteAddress ?? 'unknown'
         const result = await limitLogin(address, async () => {
@@ -131,18 +155,58 @@ export function createService(db: Database, { origin, setupToken, core = { missi
           )
           const staff = rows[0]
           if (!(await verifyPassword(password, staff?.password_hash))) throw new HttpError('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง', 401)
+          // Lead Lock 24 ธ.ค. FIX-1224-B (B-5): ตรวจรหัสผ่านนอก transaction (scrypt ช้า) แล้วยืนยันใต้ล็อกแถวว่า hash ที่ตรวจยังเป็นค่าปัจจุบัน
+          // เจ้าของรีเซ็ตรหัสผ่าน/ปิดบัญชีระหว่างนั้น (FOR UPDATE ใน admin.ts/ด้านล่าง) = 401 ไม่สร้าง session จากรหัสเดิม
+          // ถ้า login ถือล็อกก่อน การรีเซ็ตจะรอจน commit แล้วลบ session นี้ตามปกติ · ใช้ข้อมูลแถวที่ล็อก (ชื่อ/สิทธิ์ล่าสุด)
           return db.transaction(async (client) => {
-            const current = await client.query(
-              'SELECT 1 FROM dooldoo_service.staff WHERE id = $1 AND disabled_at IS NULL FOR SHARE', [staff.id],
+            const current = await client.query<Staff & { password_hash: string }>(
+              'SELECT * FROM dooldoo_service.staff WHERE id = $1 AND disabled_at IS NULL FOR SHARE', [staff.id],
             )
-            if (!current.rowCount) throw new HttpError('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง', 401)
+            const locked = current.rows[0]
+            if (!locked || locked.password_hash !== staff.password_hash) throw new HttpError('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง', 401)
             if (token) await client.query('DELETE FROM dooldoo_service.session WHERE token_hash = $1', [token])
-            await audit(client, staff, 'login')
-            return { staff, ...await createSession(client, staff) }
+            await audit(client, locked, 'login')
+            return { staff: locked, ...await createSession(client, locked) }
           })
         })
         res.setHeader('Set-Cookie', sessionCookie(result.token, secure))
         return send(res, { staff: publicStaff(result.staff), csrf: result.csrf })
+      }
+
+      if (path.startsWith('/api/support/')) {
+        // CON-SUPPORT เหมือน provision: ไม่ถือ transaction ระหว่างรอ Core ตรวจ session สด CSRF และบัญชีที่ต้องเปลี่ยนรหัสก่อน
+        const staff = await getSession(db, token)
+        if (!staff) throw new HttpError('กรุณาเข้าสู่ระบบ', 401)
+        const csrf = req.headers['x-csrf-token']
+        if (typeof csrf !== 'string' || !equalSecret(csrf, staff.csrf_token)) throw new HttpError('โทเคนคำขอไม่ถูกต้อง', 403, 'CSRF_INVALID')
+        requireActiveStaff(staff, 'POST', path)
+        const found = await supportPost({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, body)
+        if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+        return send(res, found)
+      }
+
+      if (path.startsWith('/api/console/')) {
+        // SVC-REDESIGN เหมือน support/provision: ไม่ถือ transaction ระหว่างรอ Core ตรวจ session สด CSRF และบัญชีที่ต้องเปลี่ยนรหัสก่อน
+        const staff = await getSession(db, token)
+        if (!staff) throw new HttpError('กรุณาเข้าสู่ระบบ', 401)
+        const csrf = req.headers['x-csrf-token']
+        if (typeof csrf !== 'string' || !equalSecret(csrf, staff.csrf_token)) throw new HttpError('โทเคนคำขอไม่ถูกต้อง', 403, 'CSRF_INVALID')
+        requireActiveStaff(staff, 'POST', path)
+        const found = await consolePost({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, body)
+        if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+        return send(res, found)
+      }
+
+      if (path.startsWith('/api/helpdesk/')) {
+        // Lead Lock 24 ธ.ค. HELP-CONTACT เหมือน console: ไม่ถือ transaction ระหว่างรอ Core ตรวจ session สด CSRF และบัญชีที่ต้องเปลี่ยนรหัสก่อน
+        const staff = await getSession(db, token)
+        if (!staff) throw new HttpError('กรุณาเข้าสู่ระบบ', 401)
+        const csrf = req.headers['x-csrf-token']
+        if (typeof csrf !== 'string' || !equalSecret(csrf, staff.csrf_token)) throw new HttpError('โทเคนคำขอไม่ถูกต้อง', 403, 'CSRF_INVALID')
+        requireActiveStaff(staff, 'POST', path)
+        const found = await helpdeskPost({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, body)
+        if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+        return send(res, found)
       }
 
       if (path.startsWith('/api/provision/')) {
@@ -150,7 +214,8 @@ export function createService(db: Database, { origin, setupToken, core = { missi
         const staff = await getSession(db, token)
         if (!staff) throw new HttpError('กรุณาเข้าสู่ระบบ', 401)
         const csrf = req.headers['x-csrf-token']
-        if (typeof csrf !== 'string' || !equalSecret(csrf, staff.csrf_token)) throw new HttpError('โทเคนคำขอไม่ถูกต้อง', 403)
+        if (typeof csrf !== 'string' || !equalSecret(csrf, staff.csrf_token)) throw new HttpError('โทเคนคำขอไม่ถูกต้อง', 403, 'CSRF_INVALID')
+        requireActiveStaff(staff, 'POST', path)
         const found = await provisionPost({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, body)
         if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
         return send(res, found)
@@ -161,8 +226,11 @@ export function createService(db: Database, { origin, setupToken, core = { missi
         if (!staff) throw new HttpError('กรุณาเข้าสู่ระบบ', 401)
         const csrf = req.headers['x-csrf-token']
         if (typeof csrf !== 'string' || !equalSecret(csrf, staff.csrf_token)) {
-          throw new HttpError('โทเคนคำขอไม่ถูกต้อง', 403)
+          throw new HttpError('โทเคนคำขอไม่ถูกต้อง', 403, 'CSRF_INVALID')
         }
+        requireActiveStaff(staff, 'POST', path)
+        const admin = await adminPost(client, staff, token, path, body)
+        if (admin !== undefined) return admin
         if (path === '/api/logout') {
           await client.query('DELETE FROM dooldoo_service.session WHERE token_hash = $1', [token])
           await audit(client, staff, 'logout')
@@ -195,11 +263,21 @@ export function createService(db: Database, { origin, setupToken, core = { missi
         return { ok: true }
       })
       if (path === '/api/logout') res.setHeader('Set-Cookie', sessionCookie('', secure, true))
+      // Lead Lock 24 ธ.ค. FIX-1224-B (B-8): หลัง commit รีเซ็ตรหัสผ่าน/ปิดบัญชี ให้ Core ยุติการเข้าช่วยเหลือที่เปิดอยู่ของคนนั้นทันที (best-effort)
+      // ถ้า Core ไม่ตอบ การเข้าช่วยเหลือยังจบเองที่คำขอถัดไป เพราะ session ต้นทางถูกลบแล้ว (Core ผูก origin_session)
+      const ended = /^\/api\/staff\/([^/]+)\/(reset-password|disable)$/.exec(path)
+      if (ended) {
+        const owner = await getSession(db, token)
+        if (owner) {
+          await endStaffSupport({ db, core, staff: owner, token: rawSessionToken(req.headers.cookie) }, ended[1].toLowerCase(),
+            ended[2] === 'disable' ? 'staff_disabled' : 'password_reset')
+        }
+      }
       send(res, result)
     } catch (err) {
       if (err instanceof HttpError) {
         if (err.status === 429) res.setHeader('Retry-After', '900')
-        send(res, { error: err.message }, err.status)
+        send(res, { error: err.message, ...(err.code ? { code: err.code } : {}) }, err.status)
       } else {
         console.error('คำขอคอนโซลไม่สำเร็จ', typeof err === 'object' && err && 'code' in err ? err.code : '')
         send(res, { error: 'ระบบขัดข้อง กรุณาลองใหม่' }, 500)

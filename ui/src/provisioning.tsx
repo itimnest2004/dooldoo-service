@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Alert, ApiError, Chip, EmptyState, Icon, Skeleton, api, formValues, icons } from './common.tsx'
-import { moduleCodes, modules, type ModuleCode } from '../../src/modules.ts'
+import { Alert, ApiError, Chip, EmptyState, Icon, Skeleton, api, formValues, icons, useRestoreFocus } from './common.tsx'
+// MOD-HR-1224 แสดงตามโมดูลเสริม: HR (รวมเงินเดือน) และขนส่ง
+import { addonCodes as moduleCodes, addons as modules, addonShort, type AddonCode as ModuleCode } from '../../src/modules.ts'
 import { MemberPicker, memberName, shortId, type Member } from './members.tsx'
 
 const timestamp = new Intl.DateTimeFormat('th-TH', { dateStyle: 'medium', timeStyle: 'short' })
-const shortLabels: Record<ModuleCode, string> = { hr: 'HR', payroll: 'เงินเดือน', transportation: 'ขนส่ง' }
+const shortLabels: Record<ModuleCode, string> = addonShort
 const uuidPattern = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 
 type CoreStatus = { enabled: boolean, message: string, missing: string[] }
@@ -18,7 +19,7 @@ type Draft = {
   createdAt: string, expiresAt: string,
 }
 type TenantDetail = {
-  tenant: TenantSummary, rbacMode: 'legacy' | 'rbac', rbacRevision: number, activeSuperUserCount: number,
+  tenant: TenantSummary, rbacMode: 'rbac' | 'unknown', rbacRevision: number, activeSuperUserCount: number,
   superUsers?: { userId?: string, displayName?: string }[], drafts: Draft[],
 }
 // RBAC-204 ข้อมูลที่เครื่องมืออนุมัติของ Core (scripts/provision-approval.ts) ใช้คำนวณ digest ให้ตรงกับที่คอนโซลส่ง
@@ -65,8 +66,9 @@ const errorCodeLabel: Record<string, string> = {
   TARGET_NOT_ELIGIBLE: 'ผู้ใช้เป้าหมายไม่เข้าเกณฑ์แล้ว (เช่น ถูกระงับหรือถอนออกจากบริษัท)',
   LAST_SUPER_USER: 'ถอนไม่ได้ เพราะต้องเหลือ Super User ที่ใช้งานได้อย่างน้อยหนึ่งคน',
   STALE_RBAC_REVISION: 'ข้อมูลสิทธิ์ของบริษัทเปลี่ยนไปหลังสร้างร่าง ต้องสร้างร่างใหม่',
-  CUTOVER_NOT_READY: 'บริษัทยังไม่พร้อมสลับใช้ระบบสิทธิ์ใหม่',
-  CUTOVER_GATE_MISSING: 'ยังไม่มีผลเทียบสิทธิ์เก่า-ใหม่หรือการรับรองจากเจ้าของบริษัท',
+  // FIX-1224-B (B-11) รหัสจากรุ่นก่อน แสดงเป็นสิ่งที่ผู้ใช้ต้องทำต่อ
+  CUTOVER_NOT_READY: 'บริษัทนี้ยังทำรายการนี้ไม่ได้ ต้องสร้างร่างใหม่',
+  CUTOVER_GATE_MISSING: 'การอนุมัตินี้ใช้ไม่ได้แล้ว ต้องสร้างร่างใหม่และขออนุมัติใหม่',
   IDEMPOTENCY_CONFLICT: 'คีย์กันส่งซ้ำนี้ถูกใช้กับข้อมูลอื่นแล้ว',
   REQUEST_IN_PROGRESS: 'Core กำลังดำเนินการคำขอนี้อยู่ ลองตรวจสถานะอีกครั้งภายหลัง',
   REPLAY_WINDOW_EXPIRED: 'เลยเวลาที่ส่งซ้ำด้วยคีย์เดิมได้แล้ว',
@@ -91,9 +93,8 @@ const summaryEntries = (draft: Draft) => Object.entries(draft.summary).map(([key
 const short = (id: string | null | undefined) => (id ? id.slice(0, 8) : '')
 const when = (value: string) => timestamp.format(new Date(value))
 
-function ModeChip({ mode }: { mode: 'legacy' | 'rbac' }) {
-  return mode === 'rbac' ? <Chip tone="allowed">ระบบสิทธิ์ใหม่ (RBAC)</Chip> : <Chip tone="pending">ระบบสิทธิ์แบบเดิม · ยังไม่สลับ</Chip>
-}
+// ค่า rbacMode จาก Core ใช้กันถอน Super User เมื่ออ่านข้อมูลสิทธิ์ไม่ได้เท่านั้น ไม่แสดงเป็นป้ายบนจอ
+const unreadableRights = 'ยังอ่านข้อมูลสิทธิ์ของบริษัทจาก Core ไม่ได้ ถอนไม่ได้'
 
 function StatusChip({ status }: { status: DraftStatus }) {
   return <Chip tone={statusInfo[status].tone}>{statusInfo[status].label}</Chip>
@@ -179,7 +180,7 @@ function Timeline({ rows, showDraft = false }: { rows: TimelineEntry[], showDraf
           {row.http_status ? <span>HTTP {row.http_status}</span> : null}
           {row.core_request_id ? <span>requestId {short(row.core_request_id)}</span> : null}
           {row.attempt_id ? <span>attempt {short(row.attempt_id)}</span> : null}
-          {typeof row.detail?.code === 'string' ? <span title={row.detail.code}>{codeText(row.detail.code)}</span> : null}
+          {typeof row.detail?.code === 'string' ? <span>{codeText(row.detail.code)}</span> : null}
         </div>
       </div>
     </li>
@@ -383,8 +384,8 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
   return <section className="provision" aria-label="จัดการบริษัทและ Super User">
     <div className="callout legacy-note"><Icon name="info" />
       <div>
-        <strong>บริษัทที่มีอยู่เดิมยังใช้ระบบสิทธิ์แบบเดิม จนถึงวันสลับใช้ระบบสิทธิ์ใหม่</strong>
-        <p>ไม่มีผู้ใช้เดิมคนใดกลายเป็น Super User โดยอัตโนมัติ การแต่งตั้ง Super User คนแรกของบริษัทเดิมคือการสลับใช้ระบบสิทธิ์ใหม่ ต้องผ่านการเทียบสิทธิ์เก่า-ใหม่และเจ้าของบริษัทรับรองก่อน บริษัทที่ยังไม่พร้อมใช้ระบบเดิมต่อไป ทุกรายการต้องมีผู้อนุมัติที่ลงทะเบียนไว้ใน Core อนุมัติที่ Core (คอนโซลนี้ไม่มีปุ่มอนุมัติ)</p>
+        <strong>Super User คือผู้ดูแลสูงสุดของบริษัท จัดบทบาทและสิทธิ์ของทุกคนในบริษัทได้</strong>
+        <p>บริษัทใหม่มี Super User คนแรกตั้งแต่สร้าง การแต่งตั้งหรือถอน Super User ทุกรายการต้องมีผู้อนุมัติที่ลงทะเบียนไว้ใน Core อนุมัติที่ Core (คอนโซลนี้ไม่มีปุ่มอนุมัติ)</p>
       </div>
     </div>
 
@@ -424,14 +425,12 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
       {detail ? <section className="panel detail" aria-label={`รายละเอียด ${detail.tenant.companyName}`}>
         <div className="detail-head">
           <div><h2>{detail.tenant.companyName}</h2><p className="code">{detail.tenant.tenantCode}</p></div>
-          <ModeChip mode={detail.rbacMode} />
+          {detail.rbacMode !== 'rbac' && <Chip tone="pending">อ่านข้อมูลสิทธิ์ไม่ได้</Chip>}
         </div>
-        {detail.rbacMode === 'legacy' && <div className="callout"><Icon name="info" />
-          <span>บริษัทนี้ยังใช้ระบบสิทธิ์แบบเดิม ผู้ใช้เดิมใช้สิทธิ์แบบเดิมต่อไป การแต่งตั้ง Super User คนแรกคือการสลับใช้ระบบสิทธิ์ใหม่ (ต้องผ่านการเทียบสิทธิ์เก่า-ใหม่และเจ้าของบริษัทรับรอง)</span></div>}
+
         <Facts items={[
           ['สถานะบริษัท', detail.tenant.status === 'active' ? 'ใช้งาน' : 'ระงับ'],
-          ['ระบบสิทธิ์', <ModeChip mode={detail.rbacMode} />],
-          ['รุ่นข้อมูลสิทธิ์ (revision)', <span className="code">{detail.rbacRevision}</span>],
+          ['รุ่นข้อมูลสิทธิ์', <span className="code">{detail.rbacRevision}</span>],
           ['Super User ที่ใช้งานได้', `${detail.activeSuperUserCount} คน`],
         ]} />
         <h3 className="section-title">สิทธิ์โมดูลตามสัญญา</h3>
@@ -444,8 +443,8 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
           <span className="avatar" aria-hidden="true"><Icon name="user" size={16} /></span><div className="row-main"><strong>{user.displayName ?? 'Super User'}</strong>{user.userId && <span className="code" title="รหัสบัญชี 8 ตัวแรก">#{shortId(user.userId)}</span>}</div></li>)}</ul>
           : <p className="hint">Core ส่งเฉพาะจำนวน Super User ({detail.activeSuperUserCount} คน) รายชื่อดูได้จากรายการที่ดำเนินการผ่านคอนโซลนี้ด้านล่าง</p>}
         <div className="actions wrap">
-          <button className="btn primary" disabled={busy} onClick={() => { setDialogError(''); setDialog({ kind: 'super', action: 'assign', detail }) }}><Icon name="plus" size={16} />{detail.rbacMode === 'legacy' ? 'แต่งตั้ง Super User (สลับใช้ระบบสิทธิ์ใหม่)' : 'แต่งตั้ง Super User'}</button>
-          <button className="btn danger-outline" disabled={busy || detail.rbacMode !== 'rbac'} title={detail.rbacMode !== 'rbac' ? 'บริษัทยังใช้ระบบสิทธิ์แบบเดิม ถอนไม่ได้' : undefined} onClick={() => { setDialogError(''); setDialog({ kind: 'super', action: 'revoke', detail }) }}>ถอน Super User</button>
+          <button className="btn primary" disabled={busy} onClick={() => { setDialogError(''); setDialog({ kind: 'super', action: 'assign', detail }) }}><Icon name="plus" size={16} />แต่งตั้ง Super User</button>
+          <button className="btn danger-outline" disabled={busy || detail.rbacMode !== 'rbac'} title={detail.rbacMode !== 'rbac' ? unreadableRights : undefined} onClick={() => { setDialogError(''); setDialog({ kind: 'super', action: 'revoke', detail }) }}>ถอน Super User</button>
         </div>
 
         <h3 className="section-title">คำขอของบริษัทนี้</h3>
@@ -456,7 +455,7 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
           : <p className="hint">ยังไม่มีคำขอ</p>}
       </section> : <section className="panel detail">
         {disabled ? <EmptyState icon="alert" title="ยังใช้งานไม่ได้" hint="ส่วนนี้เปิดเมื่อเชื่อมต่อ Core แล้ว" />
-          : selected ? <Skeleton rows={5} /> : <EmptyState icon="building" title="เลือกบริษัทจากรายการ" hint="ดูโหมด RBAC จำนวน Super User และสร้างร่างแต่งตั้ง/ถอนได้ที่นี่" />}
+          : selected ? <Skeleton rows={5} /> : <EmptyState icon="building" title="เลือกบริษัทจากรายการ" hint="ดูจำนวน Super User และสร้างคำขอแต่งตั้งหรือถอนได้ที่นี่" />}
       </section>}
     </div>}
 
@@ -499,7 +498,8 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
             ['รหัสอ้างอิงหลักฐานยืนยัน (Confirmation ref)', <span className="code">{draft.confirmationRef}</span>],
             ['คีย์กันส่งซ้ำ (Idempotency-Key)', <span className="code">{draft.idempotencyKey}</span>],
             ['รหัสคำขอที่ Core (requestId)', <span className="code">{draft.coreRequestId ?? '—'}</span>],
-            ...(draft.lastErrorCode ? [['รหัสผิดพลาด', <span className="code">{draft.lastErrorCode}</span>] as [string, ReactNode]] : []),
+            // FIX-1224-B (B-11) แสดงเลขอ้างอิงคำขอแทนรหัสผิดพลาดดิบ (รหัสดิบอาจมีคำศัพท์ภายใน)
+            ...(draft.lastErrorCode ? [['ผลล่าสุด', codeText(draft.lastErrorCode)], ['เลขอ้างอิงคำขอ', <span className="code">{draft.coreRequestId ?? draft.id}</span>]] as [string, ReactNode][] : []),
           ]} />
         </details>
         {['drafted', 'approved'].includes(draft.status) && <Handoff draft={draft} handoff={handoff} target={links?.target} />}
@@ -545,6 +545,7 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
 }) {
   // RBAC-404 ผู้ใช้ที่เลือกจากรายชื่อสมาชิก (ไม่พิมพ์ UUID) ตัวที่แสดงในกล่อง "ผู้ที่เลือก" คือตัวที่ส่งจริง
   const [target, setTarget] = useState<Member>()
+  useRestoreFocus() // UIFIX2 S-M5 ปิดกล่องแล้วคืนโฟกัสให้ปุ่มที่เปิด
   const danger = dialog.kind === 'cancel' || (dialog.kind === 'super' && dialog.action === 'revoke')
   const title = dialog.kind === 'create' ? 'สร้างร่าง: บริษัทใหม่ + Super User คนแรก'
     : dialog.kind === 'super' ? (dialog.action === 'assign' ? 'สร้างร่าง: แต่งตั้ง Super User' : 'สร้างร่าง: ถอน Super User')
@@ -582,20 +583,20 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
       </div>
 
       {dialog.kind === 'create' && <>
-        <div className="callout"><Icon name="info" /><span>บริษัทใหม่ไม่มีสิทธิ์โมดูลเสริมตั้งต้น และใช้ระบบสิทธิ์ใหม่ (RBAC) ตั้งแต่เริ่ม ต้องมีผู้อนุมัติที่ลงทะเบียนไว้ใน Core อนุมัติก่อนจึงสร้างได้</span></div>
+        <div className="callout"><Icon name="info" /><span>บริษัทใหม่ไม่มีสิทธิ์โมดูลเสริมตั้งต้น ต้องมีผู้อนุมัติที่ลงทะเบียนไว้ใน Core อนุมัติก่อนจึงสร้างได้</span></div>
         <label><span>ชื่อบริษัท <span className="req">(จำเป็น)</span></span><input name="companyName" required maxLength={200} /></label>
         <div className="field-row">
           <label>เลขประจำตัวผู้เสียภาษี<input name="taxId" inputMode="numeric" pattern="\d{13}" maxLength={13} title="ตัวเลข 13 หลัก" /><span className="hint">ไม่บังคับ · 13 หลัก</span></label>
           <label>อัตรา VAT (%)<input name="vatRate" required defaultValue="7" inputMode="decimal" pattern="\d{1,3}(\.\d{1,2})?" title="0–100 ทศนิยมไม่เกินสองตำแหน่ง" /></label>
         </div>
         <label><span>บัญชี Core ของ Super User คนแรก <span className="req">(จำเป็น)</span></span><input name="initialSuperUserId" required pattern={uuidPattern} placeholder="UUID ของบัญชี Core ที่ยืนยันแล้ว" title="UUID" />
-          <span className="hint">บริษัทใหม่ยังไม่มีรายชื่อสมาชิกให้เลือก และคอนโซลค้นบัญชีลูกค้าทั้งแพลตฟอร์มไม่ได้ ใช้รหัสบัญชีที่เจ้าของบริษัทยืนยันมาเป็นลายลักษณ์อักษร (วิธีผูกด้วยรหัสอ้างอิงรออนุมัติ RBAC-404.3)</span></label>
+          <span className="hint">บริษัทใหม่ยังไม่มีรายชื่อสมาชิกให้เลือก และคอนโซลค้นบัญชีลูกค้าทั้งแพลตฟอร์มไม่ได้ ใช้รหัสบัญชีที่เจ้าของบริษัทยืนยันมาเป็นลายลักษณ์อักษร</span></label>
       </>}
 
       {dialog.kind === 'super' && <>
-        {dialog.action === 'assign' && dialog.detail.rbacMode === 'legacy' && <div className="callout warn"><Icon name="alert" /><span>บริษัทนี้ยังใช้ระบบสิทธิ์แบบเดิม การแต่งตั้งครั้งแรกคือ <b>การสลับใช้ระบบสิทธิ์ใหม่</b> ต้องผ่านการเทียบสิทธิ์เก่า-ใหม่และเจ้าของบริษัทรับรองก่อน Core จะปฏิเสธถ้ายังไม่พร้อม</span></div>}
+
         {dialog.action === 'revoke' && <div className="callout warn"><Icon name="alert" /><span>ถอนแล้วต้องเหลือ Super User ที่ใช้งานได้อย่างน้อยหนึ่งคน สมาชิกและบทบาทอื่นของผู้ใช้ยังคงอยู่</span></div>}
-        <Facts items={[['ระบบสิทธิ์', <ModeChip mode={dialog.detail.rbacMode} />], ['รุ่นข้อมูลสิทธิ์ที่คาดไว้', <span className="code">{dialog.detail.rbacRevision}</span>]]} />
+        <Facts items={[['รุ่นข้อมูลสิทธิ์ที่คาดไว้', <span className="code">{dialog.detail.rbacRevision}</span>]]} />
         <MemberPicker tenantId={dialog.detail.tenant.tenantId} companyName={dialog.detail.tenant.companyName}
           operation={dialog.action === 'assign' ? 'assign_super_user' : 'revoke_super_user'} value={target} onChange={setTarget} onSessionEnd={onSessionEnd} />
       </>}

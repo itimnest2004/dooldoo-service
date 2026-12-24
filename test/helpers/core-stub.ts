@@ -8,7 +8,7 @@ import type { TLSSocket } from 'node:tls'
 
 type Tenant = {
   tenantId: string, tenantCode: string, companyName: string, status: 'active' | 'suspended',
-  entitlements: { hr: boolean, payroll: boolean, transportation: boolean }, rbacMode: 'legacy' | 'rbac', rbacRevision: number, activeSuperUserCount: number,
+  entitlements: { hr: boolean, payroll: boolean, transportation: boolean }, rbacMode: 'rbac', rbacRevision: number, activeSuperUserCount: number,
 }
 type Approval = { status: 'pending' | 'approved' | 'rejected' | 'revoked' | 'consumed' | 'voided', requester?: string }
 export type SeenRequest = { method: string, path: string, headers: Record<string, string | string[] | undefined>, body: unknown, peer: string }
@@ -28,7 +28,8 @@ export async function startCoreStub(tls: { key: string, cert: string, ca: string
   const seen: SeenRequest[] = []
   const control = { dropNextResponse: false, failNext: 0, delayMs: 0, approvalEndpoint: true }
 
-  function addTenant(name: string, mode: 'legacy' | 'rbac' = 'legacy', superUsers = 0) {
+  // RBAC-19 ไม่มีโหมด legacy แล้ว ทุกบริษัทเป็น RBAC
+  function addTenant(name: string, mode: 'rbac' = 'rbac', superUsers = 0) {
     const tenantId = randomUUID()
     const tenant: Tenant = {
       tenantId, tenantCode: `S${String(900000 + tenants.size)}`, companyName: name, status: 'active',
@@ -87,7 +88,7 @@ export async function startCoreStub(tls: { key: string, cert: string, ca: string
         const limit = Number(url.searchParams.get('limit') ?? 50)
         const page = found.items.slice(offset, offset + limit)
         const next = offset + limit < found.items.length ? String(offset + limit) : null
-        // โหมดตามบริษัทจริงของ stub (เช่น หลัง cutover) ถ้ามี
+        // โหมดตามบริษัทจริงของ stub ถ้ามี
         return reply(res, 200, { rbacMode: tenants.get(memberList[1])?.rbacMode ?? found.rbacMode, items: page, nextCursor: next, requestId: randomUUID() })
       }
       const tenant = /^\/tenants\/([0-9a-f-]{36})$/.exec(path)

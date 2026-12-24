@@ -29,17 +29,18 @@ test('RBAC-404 ข้อ 1–2: เกณฑ์เป้าหมาย แต�
   assert.equal(targetProblem(undefined, 'assign_super_user', 'rbac'), 'ไม่พบผู้ใช้นี้ในรายชื่อสมาชิกของบริษัท')
   assert.equal(targetProblem(undefined, 'revoke_super_user', 'rbac'), 'ไม่พบผู้ใช้นี้ในรายชื่อสมาชิกของบริษัท')
   assert.equal(targetProblem(m('active'), 'assign_super_user', 'rbac'), undefined)
-  assert.equal(targetProblem(m('active'), 'assign_super_user', 'legacy'), undefined, 'cutover บริษัท legacy เลือกสมาชิก active ได้')
+
   for (const status of ['suspended', 'removed', 'disabled', 'unknown'] as const) {
     assert.match(targetProblem(m(status), 'assign_super_user', 'rbac')!, /ไม่ได้อยู่ในสถานะใช้งาน/)
-    assert.match(targetProblem(m(status), 'assign_super_user', 'legacy')!, /ไม่ได้อยู่ในสถานะใช้งาน/)
+
   }
   assert.match(targetProblem(m('active', true), 'assign_super_user', 'rbac')!, /เป็น Super User อยู่แล้ว/)
   assert.equal(targetProblem(m('active', true), 'revoke_super_user', 'rbac'), undefined)
   // ถอน Super User ที่ถูกระงับได้ (เก็บกวาดสิทธิ์) Core ยังกันคนสุดท้าย
   assert.equal(targetProblem(m('suspended', true), 'revoke_super_user', 'rbac'), undefined)
   assert.match(targetProblem(m('active'), 'revoke_super_user', 'rbac')!, /ไม่ได้เป็น Super User/)
-  assert.match(targetProblem(m('active', true), 'revoke_super_user', 'legacy')!, /legacy/)
+  // RBAC-19 ไม่มีโหมด legacy แล้ว: โหมดที่ไม่รู้จักถอนไม่ได้
+  assert.match(targetProblem(m('active', true), 'revoke_super_user', 'unknown')!, /อ่านข้อมูลสิทธิ์ของบริษัทจาก Core ไม่ได้/)
 })
 
 function row(over: Partial<DraftRow> = {}) {

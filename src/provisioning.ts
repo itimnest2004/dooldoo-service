@@ -35,6 +35,8 @@ export type DraftRow = {
   created_at: string
   updated_at: string
   expires_at: string
+  // RBAC-902 L-6 คำนวณตอนอ่านจากนาฬิกาฐานข้อมูล (ไม่ใช่คอลัมน์จริง): ร่างที่ยังไม่เคยส่งและพ้นเวลาแล้วแต่ยังไม่ถูกเปลี่ยนสถานะ
+  stale?: boolean
 }
 
 export type CoreLink = { client?: CoreClient, missing: string[] }
@@ -77,10 +79,12 @@ const countOrNull = (value: unknown) => Number.isSafeInteger(value) && (value as
 export function tenantSummaryView(value: unknown) {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
   const ent = raw.entitlements && typeof raw.entitlements === 'object' ? raw.entitlements as Record<string, unknown> : {}
+  const hrBundle = ent.hr === true || ent.payroll === true
   return {
     tenantId: idOrNull(raw.tenantId), tenantCode: safeText(raw.tenantCode, 40), companyName: safeText(raw.companyName, 200),
     status: raw.status === 'suspended' ? 'suspended' : raw.status === 'active' ? 'active' : 'unknown',
-    entitlements: { hr: ent.hr === true, payroll: ent.payroll === true, transportation: ent.transportation === true },
+    // MOD-HR-1224 HR กับเงินเดือนเป็นโมดูลเสริมเดียว: รหัสใดรหัสหนึ่งได้รับอนุญาต = ทั้งคู่
+    entitlements: { hr: hrBundle, payroll: hrBundle, transportation: ent.transportation === true },
   }
 }
 
@@ -93,7 +97,8 @@ export function tenantDetailView(body: Record<string, unknown>) {
     }).filter((user) => user.userId)
     : undefined
   return {
-    tenant: tenantSummaryView(body.tenant), rbacMode: body.rbacMode === 'rbac' ? 'rbac' : body.rbacMode === 'legacy' ? 'legacy' : 'unknown',
+    // RBAC-19 Core ไม่มีโหมด legacy แล้ว ค่าอื่นจาก 'rbac' = unknown
+    tenant: tenantSummaryView(body.tenant), rbacMode: body.rbacMode === 'rbac' ? 'rbac' : 'unknown',
     rbacRevision: countOrNull(body.rbacRevision), activeSuperUserCount: countOrNull(body.activeSuperUserCount), superUsers,
   }
 }
@@ -107,10 +112,10 @@ export function memberStatus(value: unknown): MemberStatus {
   return typeof value === 'string' && memberStatuses.includes(value) ? value as MemberStatus : 'unknown'
 }
 
-// RBAC-204 รายชื่อผู้ใช้ในบริษัทจาก Core ผ่าน allowlist เท่านั้น: userId, ชื่อที่แสดง, สถานะ, Super User, บทบาท (และธง legacyAdmin ในโหมด legacy)
+// RBAC-204 รายชื่อผู้ใช้ในบริษัทจาก Core ผ่าน allowlist เท่านั้น: userId, ชื่อที่แสดง, สถานะ, Super User, บทบาท (RBAC-19 ตัดธง legacyAdmin)
 // ถ้า Core ส่งชื่อล็อกอิน อีเมล เบอร์ เลขบัตร หรือสิทธิ์เฉพาะคนมาเกินสัญญา จะไม่ถึง browser
 export function membersView(body: Record<string, unknown>) {
-  const rbacMode = body.rbacMode === 'rbac' ? 'rbac' : body.rbacMode === 'legacy' ? 'legacy' : 'unknown'
+  const rbacMode = body.rbacMode === 'rbac' ? 'rbac' : 'unknown'
   const items = Array.isArray(body.items)
     ? body.items.slice(0, 100).map((value) => {
       const raw = record_(value)
@@ -124,7 +129,6 @@ export function membersView(body: Record<string, unknown>) {
         userId: idOrNull(raw.userId), displayName: safeText(raw.displayName, 120),
         status: memberStatus(raw.status),
         isSuperUser: rbacMode === 'rbac' && raw.isSuperUser === true, roles,
-        ...(rbacMode === 'legacy' ? { legacyAdmin: raw.legacyAdmin === true } : {}),
       }
     }).filter((item) => item.userId)
     : []
@@ -155,7 +159,7 @@ export function targetProblem(member: Pick<MemberView, 'status' | 'isSuperUser'>
     if (rbacMode === 'rbac' && member.isSuperUser) return 'ผู้ใช้นี้เป็น Super User อยู่แล้ว'
     return undefined
   }
-  if (rbacMode !== 'rbac') return 'บริษัทยังอยู่ในโหมด legacy ถอน Super User ไม่ได้'
+  if (rbacMode !== 'rbac') return 'ยังอ่านข้อมูลสิทธิ์ของบริษัทจาก Core ไม่ได้ ถอน Super User ไม่ได้'
   return member.isSuperUser ? undefined : 'ผู้ใช้นี้ไม่ได้เป็น Super User'
 }
 
@@ -224,7 +228,7 @@ function validUuid(value: unknown, label: string) {
 export function rbacRevision(value: unknown) {
   const ok = typeof value === 'number' ? Number.isSafeInteger(value) && value >= 0
     : typeof value === 'string' && /^\d{1,15}$/.test(value.trim())
-  if (!ok) throw new HttpError('revision ของ RBAC ไม่ถูกต้อง')
+  if (!ok) throw new HttpError('รุ่นข้อมูลสิทธิ์ของบริษัทไม่ถูกต้อง กรุณาโหลดข้อมูลบริษัทใหม่')
   return Number(value)
 }
 
@@ -279,7 +283,7 @@ export function publicDraft(row: DraftRow) {
     approvalId: row.approval_id, idempotencyKey: row.idempotency_key, confirmationRef: row.confirmation_ref,
     reason: row.reason, summary: summary(row), status: row.status, maybeSent: row.maybe_sent,
     requestedByName: row.requested_by_name, attemptCount: row.attempt_count, lastAttemptAt: row.last_attempt_at,
-    lastErrorCode: row.last_error_code, lastErrorMessage: row.last_error_message, coreRequestId: row.core_request_id,
+    lastErrorCode: row.last_error_code, lastErrorMessage: displayError(row.last_error_code, row.last_error_message), coreRequestId: row.core_request_id,
     result: row.result, createdAt: row.created_at, updatedAt: row.updated_at, expiresAt: row.expires_at,
   }
 }
@@ -290,7 +294,7 @@ type AuditEntry = {
 }
 
 // audit ผู้ให้บริการ: ไม่เก็บ token, session, เลขภาษี หรือ body ดิบ
-async function record(db: Queryable, staff: Staff, entry: AuditEntry) {
+async function record(db: Queryable, staff: Pick<Staff, 'id' | 'display_name'>, entry: AuditEntry) {
   await db.query(
     `INSERT INTO dooldoo_service.provision_audit
        (draft_id, staff_id, staff_name, action, tenant_id, attempt_id, core_request_id, outcome, http_status, detail)
@@ -300,23 +304,59 @@ async function record(db: Queryable, staff: Staff, entry: AuditEntry) {
   )
 }
 
+// RBAC-902 (RBAC-11 L-6) ร่างที่ยังไม่เคยส่งและพ้น 24 ชั่วโมงถือว่าหมดอายุ (ตรงกับอายุ approval ใน Core)
+// GET ไม่เขียนข้อมูลและไม่สร้าง audit: อ่านด้วยเงื่อนไขนี้แล้วแสดงเป็น expired (ล้าง taxId ในผลอ่าน) ส่วนการเปลี่ยนสถานะจริงทำที่
+// (1) จุดเขียนของร่างนั้น (ส่ง/ยกเลิก/เปลี่ยนเป้าหมาย/ตรวจอนุมัติ) หลัง lock แถว และ (2) งานกวาดของระบบ sweepExpiredDrafts (start.ts)
+// เงื่อนไขนี้ไม่ครอบ submitting/unconfirmed หรือร่างที่ maybe_sent จึงไม่แตะข้อมูลที่ใช้ตรวจผลกับ Core
+const staleSql = `status IN ('drafted', 'approved') AND NOT maybe_sent AND expires_at <= now()`
+const draftColumns = `*, (${staleSql}) AS stale`
+export const expiredMessage = 'ร่างหมดอายุแล้ว (24 ชั่วโมง) กรุณาสร้างร่างใหม่และขออนุมัติใหม่'
+// ผู้กระทำของงานระบบใน audit: staff_id ต้องอ้างบัญชีจริง (FK) จึงใช้ผู้ขอของร่าง แต่ชื่อ/รายละเอียดบอกชัดว่าเป็นระบบ
+export const systemActorName = 'ระบบ (ร่างหมดอายุ)'
+
 async function loadDraft(db: Queryable, id: string, lock = false) {
   const { rows } = await db.query<DraftRow>(
-    `SELECT * FROM dooldoo_service.provision_draft WHERE id = $1${lock ? ' FOR UPDATE' : ''}`, [uuid(id, 'ร่างคำขอ')],
+    `SELECT ${draftColumns} FROM dooldoo_service.provision_draft WHERE id = $1${lock ? ' FOR UPDATE' : ''}`, [uuid(id, 'ร่างคำขอ')],
   )
   if (!rows[0]) throw new HttpError('ไม่พบร่างคำขอ', 404)
   return rows[0]
 }
 
-// ร่างที่ยังไม่เคยส่งและพ้น 24 ชั่วโมงถือว่าหมดอายุ (ตรงกับอายุ approval ใน Core)
-async function expireStale(ctx: Context) {
-  await ctx.db.transaction(async (tx) => {
-    const { rows } = await tx.query<{ id: string, tenant_id: string | null }>(
-      `UPDATE dooldoo_service.provision_draft SET status = 'expired', ${scrubTaxIdSql()}, updated_at = now()
-       WHERE status IN ('drafted', 'approved') AND NOT maybe_sent AND expires_at <= now() RETURNING id, tenant_id`,
-    )
-    for (const row of rows) await record(tx, ctx.staff, { draftId: row.id, action: 'expired', tenantId: row.tenant_id, outcome: 'expired', detail: { by: 'system' } })
-  })
+// มุมมองตอนอ่าน: ร่างที่พ้นเวลาแต่ยังไม่ถูกกวาดแสดงเป็น expired และไม่คืน taxId (ผลเดียวกับที่ฐานจะเป็นหลังกวาด)
+export function effectiveDraft(row: DraftRow): DraftRow {
+  if (!row.stale) return row
+  return { ...row, status: 'expired', payload: scrubbedPayload('expired', row.payload) }
+}
+
+export type ExpireTrigger = 'job' | 'submit' | 'cancel' | 'retarget' | 'check'
+
+// เปลี่ยนร่างที่พ้นเวลาเป็น expired พร้อมล้าง taxId ในคำสั่งเดียว แล้วบันทึก audit เฉพาะแถวที่คำสั่งนี้เปลี่ยนจริง
+// เรียกซ้ำ/ชนกันไม่เกิด audit ซ้ำ: แถวที่ expired แล้วหรือถูกส่ง (submitting) ไปแล้วไม่ผ่านเงื่อนไขใน WHERE ซึ่ง PostgreSQL ตรวจซ้ำหลังรอ lock
+export async function expireDrafts(tx: Queryable, trigger: ExpireTrigger, only?: { id: string, by: Staff }) {
+  const { rows } = await tx.query<{ id: string, tenant_id: string | null, requested_by: string }>(
+    `UPDATE dooldoo_service.provision_draft SET status = 'expired', ${scrubTaxIdSql()}, updated_at = now()
+     WHERE ${staleSql}${only ? ' AND id = $1' : ''} RETURNING id, tenant_id, requested_by`,
+    only ? [only.id] : [],
+  )
+  for (const row of rows) {
+    await record(tx, { id: row.requested_by, display_name: systemActorName }, {
+      draftId: row.id, action: 'expired', tenantId: row.tenant_id, outcome: 'expired',
+      detail: { by: 'system', trigger, ...(only ? { triggeredBy: only.by.id } : {}) },
+    })
+  }
+  return rows.length
+}
+
+// งานกวาดของระบบ (ไม่ผูกกับผู้เปิดหน้า) เรียกจาก start.ts เป็นรอบ คืนจำนวนร่างที่เปลี่ยนเป็น expired
+export async function sweepExpiredDrafts(db: Database) {
+  return db.transaction((tx) => expireDrafts(tx, 'job'))
+}
+
+// ใช้ที่จุดเขียนก่อนทำงานกับร่าง: ถ้าพ้นเวลา เปลี่ยนเป็น expired (commit แยก) แล้วปฏิเสธคำขอ
+async function rejectIfStale(ctx: Context, row: DraftRow, trigger: ExpireTrigger) {
+  if (!row.stale) return
+  await ctx.db.transaction((tx) => expireDrafts(tx, trigger, { id: row.id, by: ctx.staff }))
+  throw new HttpError(expiredMessage, 409)
 }
 
 export async function listTenants(ctx: Context, params: URLSearchParams) {
@@ -335,23 +375,20 @@ export async function tenantDetail(ctx: Context, tenantId: string) {
   const id = validUuid(tenantId, 'บริษัท')
   const result = await viaCore(() => client(ctx).getTenant({ sessionToken: ctx.token }, id))
   if (result.status !== 200) coreFailure(result)
-  await expireStale(ctx)
   const { rows } = await ctx.db.query<DraftRow>(
-    `SELECT * FROM dooldoo_service.provision_draft WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 50`, [id],
+    `SELECT ${draftColumns} FROM dooldoo_service.provision_draft WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 50`, [id],
   )
   // สัญญา RBAC-10 คืนเพียงจำนวน Super User ถ้า Core ส่ง superUsers เพิ่มจะแสดงด้วย (ผ่าน allowlist)
-  return { ...tenantDetailView(result.body), drafts: rows.map(publicDraft) }
+  return { ...tenantDetailView(result.body), drafts: rows.map((row) => publicDraft(effectiveDraft(row))) }
 }
 
 export async function listDrafts(ctx: Context) {
-  await expireStale(ctx)
-  const { rows } = await ctx.db.query<DraftRow>(`SELECT * FROM dooldoo_service.provision_draft ORDER BY created_at DESC LIMIT 100`)
-  return rows.map(publicDraft)
+  const { rows } = await ctx.db.query<DraftRow>(`SELECT ${draftColumns} FROM dooldoo_service.provision_draft ORDER BY created_at DESC LIMIT 100`)
+  return rows.map((row) => publicDraft(effectiveDraft(row)))
 }
 
 export async function draftDetail(ctx: Context, id: string) {
-  await expireStale(ctx)
-  const draft = await loadDraft(ctx.db, id)
+  const draft = effectiveDraft(await loadDraft(ctx.db, id))
   const timeline = await ctx.db.query(
     `SELECT id, action, outcome, http_status, core_request_id, attempt_id, staff_name, detail, created_at
      FROM dooldoo_service.provision_audit WHERE draft_id = $1 ORDER BY id`, [draft.id],
@@ -437,7 +474,7 @@ export async function createDraft(ctx: Context, body: Record<string, unknown>) {
     const tenant = detail.tenant
     const revision = rbacRevision(body.expectedRbacRevision)
     if (operation === 'revoke_super_user' && detail.rbacMode !== 'rbac') {
-      throw new HttpError('บริษัทยังอยู่ในโหมด legacy ถอน Super User ไม่ได้ การแต่งตั้งครั้งแรกเป็นขั้น cutover', 409)
+      throw new HttpError('ยังอ่านข้อมูลสิทธิ์ของบริษัทจาก Core ไม่ได้ ถอน Super User ไม่ได้', 409)
     }
     const userId = validUuid(body.userId, 'บัญชี Core ของผู้ใช้')
     // RBAC-404 เป้าหมายต้องอยู่ในรายชื่อสมาชิกของบริษัทนี้ตาม Core และเข้าเกณฑ์ (แต่งตั้ง = active และยังไม่เป็น Super User / ถอน = เป็น Super User)
@@ -459,14 +496,19 @@ export async function retargetDraft(ctx: Context, id: string, body: Record<strin
   const confirmationRef = validUuid(body.confirmationRef, 'รหัสอ้างอิงหลักฐานยืนยัน')
   const userId = validUuid(body.userId, 'บัญชี Core ของผู้ใช้')
   const current = await loadDraft(ctx.db, id)
+  await rejectIfStale(ctx, current, 'retarget')
   assertRetargetable(current, userId)
   const detail = await tenantDetail(ctx, current.tenant_id!)
   const operation = current.operation as SuperOperation
   const member = await eligibleTarget(ctx, current.tenant_id!, userId, operation, detail.rbacMode)
   const revision = rbacRevision(detail.rbacRevision)
-  return ctx.db.transaction(async (tx) => {
-    // ตรวจซ้ำหลัง lock: อาจถูกส่ง/ยกเลิก/เปลี่ยนเป้าหมายไปแล้วระหว่างคุยกับ Core
+  const moved = await ctx.db.transaction(async (tx) => {
+    // ตรวจซ้ำหลัง lock: อาจถูกส่ง/ยกเลิก/เปลี่ยนเป้าหมาย หรือพ้นเวลาไปแล้วระหว่างคุยกับ Core
     const row = await loadDraft(tx, id, true)
+    if (row.stale) {
+      await expireDrafts(tx, 'retarget', { id: row.id, by: ctx.staff })
+      return undefined
+    }
     assertRetargetable(row, userId)
     const approvalId = randomUUID()
     const payload = { action: row.payload.action, userId, expectedRbacRevision: revision, confirmationRef, reason, approvalId }
@@ -481,6 +523,8 @@ export async function retargetDraft(ctx: Context, id: string, body: Record<strin
     })
     return { draft: publicDraft(next), superseded: publicDraft(await loadDraft(tx, row.id)) }
   })
+  if (!moved) throw new HttpError(expiredMessage, 409)
+  return moved
 }
 
 export function assertRetargetable(row: Pick<DraftRow, 'operation' | 'status' | 'maybe_sent' | 'tenant_id' | 'payload'>, userId: string) {
@@ -493,8 +537,13 @@ export function assertRetargetable(row: Pick<DraftRow, 'operation' | 'status' | 
 
 export async function cancelDraft(ctx: Context, id: string, body: Record<string, unknown>) {
   const reason = reasonText(body.reason)
-  return ctx.db.transaction(async (tx) => {
+  const cancelled = await ctx.db.transaction(async (tx) => {
     const draft = await loadDraft(tx, id, true)
+    // ร่างที่พ้นเวลาปิดเป็น expired (ไม่ใช่ cancelled) ตามเวลาจริง
+    if (draft.stale) {
+      await expireDrafts(tx, 'cancel', { id: draft.id, by: ctx.staff })
+      return undefined
+    }
     if (!['drafted', 'approved'].includes(draft.status) || draft.maybe_sent) {
       throw new HttpError('ยกเลิกได้เฉพาะร่างที่ยังไม่เคยส่งไป Core', 409)
     }
@@ -502,11 +551,14 @@ export async function cancelDraft(ctx: Context, id: string, body: Record<string,
     await record(tx, ctx.staff, { draftId: draft.id, action: 'cancelled', tenantId: draft.tenant_id, outcome: 'cancelled', detail: { reason } })
     return publicDraft(await loadDraft(tx, id))
   })
+  if (!cancelled) throw new HttpError(expiredMessage, 409)
+  return cancelled
 }
 
 // ตรวจสถานะอนุมัติที่ Core (ส่วนเสริมอ่านอย่างเดียว) Service ไม่อนุมัติหรือเปลี่ยนสถานะอนุมัติเอง
 export async function checkApproval(ctx: Context, id: string) {
   const draft = await loadDraft(ctx.db, id)
+  await rejectIfStale(ctx, draft, 'check')
   if (!['drafted', 'approved'].includes(draft.status)) throw new HttpError('ร่างนี้ไม่ต้องตรวจสถานะอนุมัติแล้ว', 409)
   const result = await viaCore(() => client(ctx).getApproval({ sessionToken: ctx.token }, draft.approval_id))
   const state = result.status === 200 ? safeText(result.body.status, 30) : ''
@@ -515,7 +567,9 @@ export async function checkApproval(ctx: Context, id: string) {
     : state === 'rejected' || state === 'revoked' ? 'rejected' : state === 'expired' ? 'expired' : state === 'voided' ? 'failed' : undefined
   return ctx.db.transaction(async (tx) => {
     const current = await loadDraft(tx, id, true)
-    if (['drafted', 'approved'].includes(current.status) && next) {
+    // พ้นเวลาระหว่างรอ Core: ปิดเป็น expired แทนการรับสถานะจาก Core (ไม่ทำให้ร่างหมดอายุกลับมาเป็น approved)
+    if (current.stale) await expireDrafts(tx, 'check', { id: current.id, by: ctx.staff })
+    else if (['drafted', 'approved'].includes(current.status) && next) {
       await tx.query(`UPDATE dooldoo_service.provision_draft SET status = $2, ${scrubTaxIdSql('$2::text')}, updated_at = now() WHERE id = $1`, [current.id, next])
     }
     await record(tx, ctx.staff, {
@@ -528,16 +582,26 @@ export async function checkApproval(ctx: Context, id: string) {
 
 type Outcome = { status: DraftStatus, ok: boolean, sent: boolean, code?: string, message?: string, resend?: boolean }
 
-const definitive: Record<string, string> = {
+export const definitive: Record<string, string> = {
   IDEMPOTENCY_CONFLICT: 'คีย์เดิมถูกใช้กับข้อมูลอื่น ให้สร้างร่างใหม่',
   REPLAY_WINDOW_EXPIRED: 'พ้นช่วงเก็บผลของ Core แล้ว ตรวจ ledger กับผู้ดูแลก่อนสร้างรายการใหม่',
-  STALE_RBAC_REVISION: 'revision ของ RBAC เปลี่ยนแล้ว ให้สร้างร่างใหม่และขออนุมัติใหม่',
+  STALE_RBAC_REVISION: 'ข้อมูลสิทธิ์ของบริษัทเปลี่ยนไปหลังสร้างร่าง ให้สร้างร่างใหม่และขออนุมัติใหม่',
   LAST_SUPER_USER: 'ต้องเหลือ Super User ที่ใช้งานได้อย่างน้อยหนึ่งคน',
   STATE_CONFLICT: 'สถานะบริษัทขัดกับคำขอนี้',
   TARGET_NOT_ELIGIBLE: 'บัญชีหรือหลักฐานยืนยันของผู้รับสิทธิ์ใช้ไม่ได้',
-  CUTOVER_NOT_READY: 'บริษัทยังไม่ผ่านเกณฑ์ cutover (shadow diff และการรับรองจากเจ้าของบริษัท) จึงยังอยู่ในโหมด legacy',
-  // RBAC-901c Core ตรวจผลตรวจคำตัดสินเจ้าของ (cutover gate) ที่ผู้อนุมัติแนบกับ approval เอง ไม่มี/ไม่ตรง/เกิน 24 ชม. = approval ถูกปิด
-  CUTOVER_GATE_MISSING: 'Core ไม่พบผลตรวจคำตัดสินเจ้าของบริษัท (cutover gate) ที่ผ่านและยังไม่หมดอายุคู่กับการอนุมัตินี้ ให้รัน shadow diff ซ้ำ สร้างร่างใหม่และขออนุมัติใหม่พร้อมผลตรวจ',
+  // FIX-1224-B (B-11) รหัสจากรุ่นก่อน (ไม่มีแล้วใน Core ปัจจุบัน) แสดงเป็นข้อความที่ผู้ใช้ต้องทำต่อ ไม่มีคำศัพท์ภายใน
+  CUTOVER_NOT_READY: 'บริษัทนี้ยังทำรายการนี้ไม่ได้ ให้สร้างร่างใหม่และขออนุมัติใหม่',
+  CUTOVER_GATE_MISSING: 'การอนุมัตินี้ใช้ไม่ได้แล้ว ให้สร้างร่างใหม่และขออนุมัติใหม่',
+}
+
+// FIX-1224-B (B-11) ข้อความผิดพลาดที่บันทึกไว้จากรุ่นก่อนอาจมีคำศัพท์ภายใน (ชื่อระบบสิทธิ์ ชื่อขั้นย้ายระบบ) แปลง ณ จุดแสดงผล
+// ไม่แก้ข้อมูลเดิมในฐาน (หลักฐาน) หน้าจอแสดงเลขอ้างอิงคำขอแทนรหัสดิบ
+export const internalTerms = /rbac|cutover|legacy|shadow\s*diff|ระบบสิทธิ์(เก่า|ใหม่)|สิทธิ์เก่า|สิทธิ์ใหม่|revision/i
+export function displayError(code: string | null, message: string | null) {
+  if (!message) return message
+  if (code && definitive[code] && internalTerms.test(message)) return definitive[code]
+  if (internalTerms.test(message)) return 'Core ปฏิเสธคำขอนี้ ให้สร้างร่างใหม่หรือแจ้งผู้ดูแลพร้อมเลขอ้างอิงคำขอ'
+  return message
 }
 
 // รหัสที่ Core ตอบหลังตรวจ ledger แล้ว จึงยืนยันได้ว่ารายการนี้ไม่ถูก commit (Core คืน replay ก่อนตรวจ business state)
@@ -585,13 +649,13 @@ export async function submitDraft(ctx: Context, id: string, body: Record<string,
   const draft = await ctx.db.transaction(async (tx) => {
     const row = await loadDraft(tx, id, true)
     const now = Date.now()
-    if (['executed', 'cancelled', 'rejected', 'failed', 'expired'].includes(row.status)) throw new HttpError('ร่างนี้ปิดแล้ว ส่งซ้ำไม่ได้', 409)
+    if ((CLOSED_DRAFT_STATUSES as readonly string[]).includes(row.status)) throw new HttpError('ร่างนี้ปิดแล้ว ส่งซ้ำไม่ได้', 409)
     const age = now - new Date(row.created_at).getTime()
     const everSent = row.maybe_sent || row.status === 'submitting'
-    if (!everSent && now >= new Date(row.expires_at).getTime()) {
-      await tx.query(`UPDATE dooldoo_service.provision_draft SET status = 'expired', ${scrubTaxIdSql()}, updated_at = now() WHERE id = $1`, [row.id])
-      await record(tx, ctx.staff, { draftId: row.id, action: 'expired', tenantId: row.tenant_id, outcome: 'expired' })
-      throw new HttpError('ร่างหมดอายุแล้ว (24 ชั่วโมง) กรุณาสร้างร่างใหม่และขออนุมัติใหม่', 409)
+    // ตัดสินหมดอายุด้วยนาฬิกาฐานข้อมูล (stale) แล้ว commit การเปลี่ยนเป็น expired ก่อนปฏิเสธ (เดิม throw ใน transaction ทำให้ถูก rollback)
+    if (row.stale) {
+      await expireDrafts(tx, 'submit', { id: row.id, by: ctx.staff })
+      return undefined
     }
     if (everSent && age >= replayDays * 86_400_000) {
       throw new HttpError('พ้นช่วงเก็บผลของ Core (30 วัน) แล้ว ตรวจ ledger กับผู้ดูแลก่อนสร้างรายการใหม่', 409)
@@ -610,6 +674,7 @@ export async function submitDraft(ctx: Context, id: string, body: Record<string,
     })
     return row
   })
+  if (!draft) throw new HttpError(expiredMessage, 409)
 
   let result: CoreResult | undefined
   let transport: CoreTransportError | undefined

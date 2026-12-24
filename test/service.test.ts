@@ -120,49 +120,83 @@ test('คอนโซลผู้ให้บริการบน PostgreSQL te
     assert.deepEqual(companies.find((company: { id: string }) => company.id === tenant).modules, {})
   })
 
-  await t.test('ต้องมีหมายเหตุและ HR ก่อนเงินเดือน ถอน HR แล้วถอนเงินเดือนพร้อมประวัติ', async () => {
+  // MOD-HR-1224 HR กับเงินเดือนเป็นโมดูลเสริมเดียว: อนุญาต/ถอนครั้งเดียวเขียนทั้ง hr และ payroll
+  const grantedCodes = async () => (await db.query(
+    'SELECT module_code FROM dooldoo.tenant_module_entitlement WHERE tenant_id = $1 AND granted ORDER BY module_code', [tenant],
+  )).rows.map((r) => r.module_code)
+
+  await t.test('อนุญาต HR ครั้งเดียวได้ทั้ง HR และเงินเดือน ถอนแล้วถอนทั้งคู่ รับรหัสเงินเดือนเดิมเป็นโมดูล HR', async () => {
     const change = (module: string, action: string, note: string, expected: number) =>
       request('/entitlements', expected, { companyId: tenant, module, action, note }, employee)
-    await change('payroll', 'grant', 'ทดสอบลำดับ', 409)
     await change('hr', 'grant', ' ', 400)
     await change('unknown', 'grant', 'ทดสอบโมดูล', 404)
     await change('hr', 'grant', 'สัญญาบุคคล', 200)
-    await change('payroll', 'grant', 'สัญญาเงินเดือน', 200)
+    assert.deepEqual(await grantedCodes(), ['hr', 'payroll'])
+    await change('payroll', 'revoke', 'ถอนผ่านรหัสเดิม', 200)
+    assert.deepEqual(await grantedCodes(), [])
+    await change('payroll', 'grant', 'อนุญาตผ่านรหัสเดิม', 200)
+    assert.deepEqual(await grantedCodes(), ['hr', 'payroll'])
     await change('hr', 'revoke', 'ครบสัญญา', 200)
+    assert.deepEqual(await grantedCodes(), [])
     const rows = (await request(`/companies/${tenant}/history`, 200, undefined, employee)).payload
     assert.deepEqual(rows.map((row: { module_code: string, action: string }) => [row.module_code, row.action]), [
-      ['hr', 'revoke'], ['payroll', 'revoke'], ['payroll', 'grant'], ['hr', 'grant'],
+      ['payroll', 'revoke'], ['hr', 'revoke'], ['payroll', 'grant'], ['hr', 'grant'],
+      ['payroll', 'revoke'], ['hr', 'revoke'], ['payroll', 'grant'], ['hr', 'grant'],
     ])
     assert.equal(rows[0].note, 'ครบสัญญา')
+    assert.equal(rows[1].note, 'ครบสัญญา')
     assert.equal(rows[1].actor, staffDetails.displayName)
+    const audits = await db.query(
+      'SELECT action, detail FROM dooldoo_service.audit WHERE detail->>\'tenant\' = $1 ORDER BY id', [tenant],
+    )
+    assert.deepEqual(audits.rows.map((r) => r.action), ['grant', 'revoke', 'grant', 'revoke'], 'audit เหตุการณ์เดียวต่อการกดหนึ่งครั้ง')
+    for (const row of audits.rows) {
+      assert.equal(row.detail.module, 'hr')
+      assert.deepEqual(row.detail.includes, ['hr', 'payroll'])
+    }
     const { companies } = (await request('/dashboard', 200, undefined, employee)).payload
-    assert.deepEqual(companies.find((company: { id: string }) => company.id === tenant).modules, { hr: false, payroll: false })
+    assert.deepEqual(companies.find((company: { id: string }) => company.id === tenant).modules, { hr: false })
+    const company = (await request(`/companies/${tenant}`, 200, undefined, employee)).payload
+    assert.deepEqual(company.modules.map((m: { module_code: string }) => m.module_code), ['hr'], 'หน้าบริษัทแสดงโมดูล HR แถวเดียว')
   })
 
-  await t.test('อนุมัติและปฏิเสธคำขอ เก็บหมายเหตุและชื่อเจ้าหน้าที่ใน audit', async () => {
+  await t.test('อนุมัติคำขอเงินเดือนได้ทั้ง HR และเงินเดือน ปิดคำขอทั้งสองรหัส และปฏิเสธคำขอเก็บหมายเหตุใน audit', async () => {
     const insert = (module: string) => db.query(
       'INSERT INTO dooldoo.module_access_request (tenant_id, module_code) VALUES ($1, $2) RETURNING id', [tenant, module],
     )
     const pending = (await insert('transportation')).rows[0].id
-    const rejected = (await insert('payroll')).rows[0].id
+    const payrollRequest = (await insert('payroll')).rows[0].id
+    const hrRequest = (await insert('hr')).rows[0].id
     const { requests } = (await request('/dashboard', 200, undefined, employee)).payload
-    assert.ok(requests.some((entry: { id: string }) => entry.id === pending))
-    await request('/requests/' + rejected, 409, { decision: 'approve', note: 'ต้องมี HR' }, employee)
-    await request('/requests/' + rejected, 200, { decision: 'reject', note: 'รอสัญญา HR' }, employee)
-    await request('/requests/' + pending, 200, { decision: 'approve', note: 'ตรวจสัญญาแล้ว' }, employee)
+    const mine = requests.filter((entry: { tenant_id: string }) => entry.tenant_id === tenant)
+    assert.deepEqual(mine.map((entry: { module_code: string }) => entry.module_code).sort(), ['hr', 'transportation'], 'คำขอ hr/payroll แสดงเป็นโมดูล HR รายการเดียว')
+    // ในธุรกรรมเดียว requested_at เท่ากัน รายการที่แสดงเป็นคำขอใดคำขอหนึ่งของโมดูล HR
+    assert.ok([payrollRequest, hrRequest].includes(mine.find((entry: { module_code: string }) => entry.module_code === 'hr').id))
+    const detail = (await request(`/companies/${tenant}`, 200, undefined, employee)).payload
+    assert.deepEqual(detail.requests.map((entry: { module_code: string }) => entry.module_code).sort(), ['hr', 'transportation'])
+    await request('/requests/' + payrollRequest, 200, { decision: 'approve', note: 'ตรวจสัญญาแล้ว' }, employee)
+    assert.deepEqual(await grantedCodes(), ['hr', 'payroll'])
+    await request('/requests/' + hrRequest, 409, { decision: 'approve', note: 'กดซ้ำ' }, employee)
+    await request('/requests/' + pending, 200, { decision: 'reject', note: 'รอสัญญาขนส่ง' }, employee)
     await request('/requests/' + pending, 409, { decision: 'approve', note: 'กดซ้ำ' }, employee)
     const states = await db.query(
       'SELECT module_code, status, decided_by FROM dooldoo.module_access_request WHERE tenant_id = $1 ORDER BY module_code', [tenant],
     )
-    assert.deepEqual(states.rows.map((r) => [r.status, r.decided_by]), [
-      ['rejected', staffDetails.displayName], ['approved', staffDetails.displayName],
+    assert.deepEqual(states.rows.map((r) => [r.module_code, r.status, r.decided_by]), [
+      ['hr', 'approved', staffDetails.displayName], ['payroll', 'approved', staffDetails.displayName],
+      ['transportation', 'rejected', staffDetails.displayName],
     ])
     const audits = await db.query(
       'SELECT action, staff_name, detail FROM dooldoo_service.audit WHERE detail->>\'tenant\' = $1 ORDER BY id', [tenant],
     )
-    assert.deepEqual(audits.rows.map((r) => r.action), ['grant', 'grant', 'revoke', 'revoke', 'reject', 'grant', 'approve'])
+    assert.deepEqual(audits.rows.map((r) => r.action), ['grant', 'revoke', 'grant', 'revoke', 'grant', 'approve', 'approve', 'reject'])
     assert.ok(audits.rows.every((r) => r.staff_name === staffDetails.displayName))
-    assert.equal(audits.rows[4].detail.note, 'รอสัญญา HR')
+    assert.deepEqual(audits.rows[4].detail.includes, ['hr', 'payroll'])
+    assert.ok(audits.rows.slice(5, 7).every((r) => r.detail.module === 'hr'))
+    assert.deepEqual(audits.rows.slice(5, 7).map((r) => r.detail.request).sort(), [hrRequest, payrollRequest].sort())
+    assert.equal(audits.rows[7].detail.note, 'รอสัญญาขนส่ง')
+    assert.equal((await request('/dashboard', 200, undefined, employee)).payload.requests
+      .filter((entry: { tenant_id: string }) => entry.tenant_id === tenant).length, 0)
   })
 
   await t.test('เจ้าของปิดบัญชีแล้ว session ใช้ไม่ได้ และ logout ยกเลิก cookie', async () => {

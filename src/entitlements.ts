@@ -1,7 +1,7 @@
 import { audit, type Staff } from './auth.ts'
 import type { Queryable } from './db.ts'
 import { HttpError, requiredText, uuid } from './input.ts'
-import { moduleCodes, modules, type ModuleCode } from './modules.ts'
+import { addonCodes, addonIncludes, addonOf, addonSql, moduleCodes, modules, type AddonCode, type ModuleCode } from './modules.ts'
 
 type Action = 'grant' | 'revoke'
 
@@ -9,12 +9,13 @@ export type Company = {
   id: string
   tenant_code: string
   tenant_name: string
-  modules: Partial<Record<ModuleCode, boolean>>
+  modules: Partial<Record<AddonCode, boolean>>
 }
+// คำขอแสดงเป็นโมดูลเสริม (คำขอเงินเดือนเดิมแสดงเป็นโมดูล HR) บริษัทละหนึ่งรายการต่อโมดูล
 export type AccessRequest = {
   id: string
   tenant_id: string
-  module_code: ModuleCode
+  module_code: AddonCode
   requested_at: string
   requested_by_name: string | null
   message: string | null
@@ -26,6 +27,29 @@ function moduleCode(value: unknown): ModuleCode {
   return value as ModuleCode
 }
 
+// MOD-HR-1224 คำขอที่ยังเปิดของบริษัท รวม hr/payroll เป็นโมดูล HR รายการเดียว (เก็บคำขอแรกสุด)
+export async function openRequests(db: Queryable, tenant?: string) {
+  const result = await db.query<AccessRequest>(
+    `SELECT * FROM (
+       SELECT DISTINCT ON (r.tenant_id, ${addonSql('r.module_code')})
+              r.id, r.tenant_id, ${addonSql('r.module_code')} AS module_code, r.requested_at, r.message, u.user_name AS requested_by_name
+       FROM dooldoo.module_access_request r LEFT JOIN dooldoo."user" u ON u.id = r.requested_by
+       WHERE r.status = 'open' AND r.module_code = ANY($1) AND ($2::uuid IS NULL OR r.tenant_id = $2)
+       ORDER BY r.tenant_id, ${addonSql('r.module_code')}, r.requested_at, r.id
+     ) open ORDER BY requested_at, id`, [moduleCodes, tenant ?? null],
+  )
+  return result.rows
+}
+
+// สถานะโมดูลเสริมจากแถวสิทธิ์รายรหัส: HR เปิดเมื่อ hr เปิด (เงินเดือนต้องมี HR เสมอ) ไม่แสดง HR กับเงินเดือนแยกกัน
+export function addonState(raw: Record<string, unknown>): Partial<Record<AddonCode, boolean>> {
+  const state: Partial<Record<AddonCode, boolean>> = {}
+  for (const addon of addonCodes) {
+    if (addonIncludes[addon].some((code) => code in raw)) state[addon] = raw[addon] === true
+  }
+  return state
+}
+
 export async function dashboard(db: Queryable) {
   const companies = await db.query<Company>(
     `SELECT t.id, t.tenant_code, t.tenant_name,
@@ -33,12 +57,10 @@ export async function dashboard(db: Queryable) {
      FROM dooldoo.tenant t LEFT JOIN dooldoo.tenant_module_entitlement e ON e.tenant_id = t.id
      GROUP BY t.id ORDER BY t.tenant_code`,
   )
-  const requests = await db.query<AccessRequest>(
-    `SELECT r.id, r.tenant_id, r.module_code, r.requested_at, r.message, u.user_name AS requested_by_name
-     FROM dooldoo.module_access_request r LEFT JOIN dooldoo."user" u ON u.id = r.requested_by
-     WHERE r.status = 'open' AND r.module_code = ANY($1) ORDER BY r.requested_at, r.id`, [moduleCodes],
-  )
-  return { companies: companies.rows, requests: requests.rows }
+  return {
+    companies: companies.rows.map((company) => ({ ...company, modules: addonState(company.modules) })),
+    requests: await openRequests(db),
+  }
 }
 
 export async function history(db: Queryable, companyId: string) {
@@ -55,7 +77,14 @@ async function lockCompany(db: Queryable, id: string) {
   if (!result.rowCount) throw new HttpError('ไม่พบบริษัท', 404)
 }
 
-async function writeEntitlement(db: Queryable, staff: Staff, tenant: string, code: ModuleCode, action: Action, note: string) {
+// MOD-HR-1224 เขียนทุกรหัสของโมดูลเสริมในธุรกรรมเดียวกัน: ประวัติรายรหัส แต่ audit เหตุการณ์เดียว
+async function writeAddon(db: Queryable, staff: Staff, tenant: string, addon: AddonCode, action: Action, note: string) {
+  const includes = addonIncludes[addon]
+  for (const code of includes) await writeEntitlement(db, tenant, code, action, staff.display_name, note)
+  await audit(db, staff, action, { tenant, module: addon, includes: [...includes], note })
+}
+
+async function writeEntitlement(db: Queryable, tenant: string, code: ModuleCode, action: Action, actor: string, note: string) {
   await db.query(
     `INSERT INTO dooldoo.tenant_module_entitlement
        (tenant_id, module_code, granted, granted_by, granted_at, revoked_at, note)
@@ -65,47 +94,39 @@ async function writeEntitlement(db: Queryable, staff: Staff, tenant: string, cod
        granted_by = CASE WHEN $3 THEN EXCLUDED.granted_by ELSE tenant_module_entitlement.granted_by END,
        granted_at = CASE WHEN $3 THEN EXCLUDED.granted_at ELSE tenant_module_entitlement.granted_at END,
        revoked_at = EXCLUDED.revoked_at, note = EXCLUDED.note`,
-    [tenant, code, action === 'grant', staff.display_name, note],
+    [tenant, code, action === 'grant', actor, note],
   )
   await db.query(
     `INSERT INTO dooldoo.tenant_module_entitlement_history (tenant_id, module_code, action, actor, note)
-     VALUES ($1, $2, $3, $4, $5)`, [tenant, code, action, staff.display_name, note],
+     VALUES ($1, $2, $3, $4, $5)`, [tenant, code, action, actor, note],
   )
-  await audit(db, staff, action, { tenant, module: code, note })
 }
 
-async function grant(db: Queryable, staff: Staff, tenant: string, code: ModuleCode, note: string) {
-  if (code === 'payroll') {
-    const hr = await db.query(
-      `SELECT 1 FROM dooldoo.tenant_module_entitlement WHERE tenant_id = $1 AND module_code = 'hr' AND granted`, [tenant],
-    )
-    if (!hr.rowCount) throw new HttpError('อนุญาตเงินเดือนไม่ได้ ต้องอนุญาต HR ก่อน', 409)
-  }
-  await writeEntitlement(db, staff, tenant, code, 'grant', note)
-  const approved = await db.query<{ id: string }>(
-    `UPDATE dooldoo.module_access_request SET status = 'approved', decided_by = $3, decided_at = now()
-     WHERE tenant_id = $1 AND module_code = $2 AND status = 'open' RETURNING id`,
-    [tenant, code, staff.display_name],
+// ปิดคำขอที่ยังเปิดของทุกรหัสในโมดูลเสริม (คำขอ hr หรือ payroll ปิดพร้อมกัน)
+async function closeRequests(db: Queryable, staff: Staff, tenant: string, addon: AddonCode, status: 'approved' | 'rejected', note: string) {
+  const closed = await db.query<{ id: string }>(
+    `UPDATE dooldoo.module_access_request SET status = $3, decided_by = $4, decided_at = now()
+     WHERE tenant_id = $1 AND module_code = ANY($2) AND status = 'open' RETURNING id`,
+    [tenant, [...addonIncludes[addon]], status, staff.display_name],
   )
-  for (const request of approved.rows) {
-    await audit(db, staff, 'approve', { request: request.id, tenant, module: code, note })
+  for (const request of closed.rows) {
+    await audit(db, staff, status === 'approved' ? 'approve' : 'reject', { request: request.id, tenant, module: addon, note })
   }
+}
+
+async function grant(db: Queryable, staff: Staff, tenant: string, addon: AddonCode, note: string) {
+  await writeAddon(db, staff, tenant, addon, 'grant', note)
+  await closeRequests(db, staff, tenant, addon, 'approved', note)
 }
 
 export async function changeEntitlement(db: Queryable, staff: Staff, body: Record<string, unknown>) {
   const tenant = uuid(body.companyId, 'บริษัท')
-  const code = moduleCode(body.module)
+  const addon = addonOf(moduleCode(body.module))
   const note = requiredText(body.note, 'หมายเหตุ', 500)
   if (body.action !== 'grant' && body.action !== 'revoke') throw new HttpError('การเปลี่ยนสิทธิ์ไม่ถูกต้อง')
   await lockCompany(db, tenant)
-  if (body.action === 'grant') return grant(db, staff, tenant, code, note)
-  if (code === 'hr') {
-    const payroll = await db.query(
-      `SELECT 1 FROM dooldoo.tenant_module_entitlement WHERE tenant_id = $1 AND module_code = 'payroll' AND granted`, [tenant],
-    )
-    if (payroll.rowCount) await writeEntitlement(db, staff, tenant, 'payroll', 'revoke', note)
-  }
-  await writeEntitlement(db, staff, tenant, code, 'revoke', note)
+  if (body.action === 'grant') return grant(db, staff, tenant, addon, note)
+  await writeAddon(db, staff, tenant, addon, 'revoke', note)
 }
 
 export async function decideRequest(db: Queryable, staff: Staff, id: string, body: Record<string, unknown>) {
@@ -121,11 +142,7 @@ export async function decideRequest(db: Queryable, staff: Staff, id: string, bod
     `SELECT module_code FROM dooldoo.module_access_request WHERE id = $1 AND status = 'open' FOR UPDATE`, [request],
   )
   if (!pending.rowCount) throw new HttpError('คำขอนี้ได้รับการตัดสินแล้ว', 409)
-  const code = moduleCode(pending.rows[0].module_code)
-  if (body.decision === 'approve') return grant(db, staff, tenant, code, note)
-  await db.query(
-    `UPDATE dooldoo.module_access_request SET status = 'rejected', decided_by = $2, decided_at = now() WHERE id = $1`,
-    [request, staff.display_name],
-  )
-  await audit(db, staff, 'reject', { request, tenant, module: code, note })
+  const addon = addonOf(moduleCode(pending.rows[0].module_code))
+  if (body.decision === 'approve') return grant(db, staff, tenant, addon, note)
+  await closeRequests(db, staff, tenant, addon, 'rejected', note)
 }

@@ -1,21 +1,18 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Staff } from '../../src/auth.ts'
-import type { AccessRequest, Company, History } from '../../src/entitlements.ts'
-import { moduleCodes as codes, modules as labels, type ModuleCode } from '../../src/modules.ts'
-import { Alert, ApiError, Brand, Chip, EmptyState, Icon, Skeleton, api, formValues, icons } from './common.tsx'
-import { TenantMembers } from './members.tsx'
+import type { Company } from '../../src/entitlements.ts'
+import { Alert, ApiError, Brand, BrandLockup, EmptyState, Icon, Skeleton, api, formValues, type icons } from './common.tsx'
 import { ProvisionPanel } from './provisioning.tsx'
+import { SupportPage } from './support.tsx'
+import { AuditPanel, ForcePasswordChange, PasswordDialog, StaffPanel } from './admin.tsx'
+import {
+  ApprovalsPage, CompaniesPage, CompanyPage, OverviewPage, PageHeader, PermissionGuide, SystemPage, UserPage, UsersPage, canReadUsers, canSupport, type ConsoleCtx,
+} from './console.tsx'
+import { ContactSettingsPage, HelpdeskPage, canHelpdesk } from './helpdesk.tsx' // HELP-CONTACT
 import './style.css'
 
-const timestamp = new Intl.DateTimeFormat('th-TH', { dateStyle: 'medium', timeStyle: 'short' })
 type Session = { staff: null, setup: boolean } | { staff: Staff, csrf: string }
-type StaffRow = Staff & { disabled_at: string | null }
-type Dashboard = { companies: Company[], requests: AccessRequest[] }
-type Operation = { path: string, body: Record<string, string>, title: string, context: ReactNode, cascade?: boolean, danger?: boolean, hint: string }
-type Tab = 'companies' | 'requests' | 'provision' | 'staff'
-
-const shortLabels: Record<ModuleCode, string> = { hr: 'HR', payroll: 'เงินเดือน', transportation: 'ขนส่ง' }
 
 function Credentials({ add = false }: { add?: boolean }) {
   return <>
@@ -51,6 +48,9 @@ function App() {
     }
   }
 
+  if (session?.staff?.password_must_change) {
+    return <ForcePasswordChange staff={session.staff} csrf={session.csrf} onDone={() => void reloadSession()} onLogout={() => setSession({ staff: null, setup: false })} />
+  }
   if (session?.staff) {
     return <Console staff={session.staff} csrf={session.csrf} onSessionEnd={() => setSession({ staff: null, setup: false })} />
   }
@@ -76,241 +76,158 @@ function App() {
   </main>
 }
 
+type Route = { page: string, id: string, tab: string, params: URLSearchParams }
+
+function parseRoute(hash: string): Route {
+  const [path, query = ''] = hash.replace(/^#\/?/, '').split('?')
+  const [page = 'overview', id = '', tab = ''] = path.split('/').map((part) => decodeURIComponent(part))
+  return { page: page || 'overview', id, tab, params: new URLSearchParams(query) }
+}
+
+function useRoute() {
+  const [route, setRoute] = useState(() => parseRoute(location.hash))
+  useEffect(() => {
+    const onChange = () => setRoute(parseRoute(location.hash))
+    window.addEventListener('hashchange', onChange)
+    return () => window.removeEventListener('hashchange', onChange)
+  }, [])
+  return route
+}
+
+type NavItem = { id: string, label: string, icon: keyof typeof icons, count?: number }
+
+// SVC-REDESIGN เปลือกคอนโซลใหม่: แถบข้างจัดกลุ่ม งานประจำ / ลูกค้า / ระบบและทีม · เส้นทางแบบ hash (#/companies/<id>/<แท็บ>)
 function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, onSessionEnd: () => void }) {
-  const [tab, setTab] = useState<Tab>('companies')
-  const [data, setData] = useState<Dashboard>()
-  const [staffRows, setStaffRows] = useState<StaffRow[]>()
-  const [search, setSearch] = useState('')
-  const [selected, setSelected] = useState('')
-  const [detailTab, setDetailTab] = useState<'modules' | 'members'>('modules')
-  const [history, setHistory] = useState<{ id: string, rows: History[] }>()
-  const [historyLoading, setHistoryLoading] = useState(false)
-  const [operation, setOperation] = useState<Operation>()
-  const [error, setError] = useState('')
-  const [status, setStatus] = useState('')
-  const [busy, setBusy] = useState(false)
+  const route = useRoute()
+  const [badges, setBadges] = useState<{ approvals: number, support: number }>({ approvals: 0, support: 0 })
+  const [helpdeskCount, setHelpdeskCount] = useState(0) // HELP-CONTACT เรื่องที่รอเจ้าหน้าที่ตอบ
+  const [notice, setNotice] = useState('')
+  const [passwordOpen, setPasswordOpen] = useState(false)
+  const [companies, setCompanies] = useState<Company[]>()
+  const owner = staff.role === 'owner'
+  const content = useRef<HTMLElement>(null)
 
-  function fail(err: unknown) {
-    if (err instanceof ApiError && err.status === 401) onSessionEnd()
-    else setError(err instanceof Error ? err.message : 'ดำเนินการไม่สำเร็จ')
-  }
+  const refreshBadges = useCallback(() => {
+    void api<{ approvals: number, support: number }>('/console/badges').then(setBadges).catch((err) => {
+      if (err instanceof ApiError && err.status === 401) onSessionEnd()
+    })
+    if (canHelpdesk(staff)) void api<{ open: number }>('/helpdesk/badge').then((b) => setHelpdeskCount(b.open)).catch(() => undefined) // HELP-CONTACT
+  }, [onSessionEnd])
+  useEffect(() => {
+    refreshBadges()
+    const timer = setInterval(refreshBadges, 60_000)
+    return () => clearInterval(timer)
+  }, [refreshBadges])
+  // เปลี่ยนหน้า: ล้างข้อความ เลื่อนขึ้นบน ย้ายโฟกัสไปเนื้อหา (ผู้ใช้คีย์บอร์ด/โปรแกรมอ่านจอรู้ว่าหน้าเปลี่ยน)
+  const lastPage = useRef(`${route.page}/${route.id}`)
+  useEffect(() => {
+    const key = `${route.page}/${route.id}`
+    if (key === lastPage.current) return
+    lastPage.current = key
+    setNotice('')
+    refreshBadges()
+    window.scrollTo({ top: 0 })
+    content.current?.focus({ preventScroll: true })
+  }, [route.page, route.id])
+  useEffect(() => {
+    if (route.page === 'audit' && owner && !companies) void api<{ companies: Company[] }>('/dashboard').then((d) => setCompanies(d.companies)).catch(() => setCompanies([]))
+  }, [route.page])
 
-  async function reload() {
-    const next = await api<Dashboard>('/dashboard')
-    setData(next)
-    setSelected((id) => next.companies.some((company) => company.id === id) ? id : next.companies[0]?.id ?? '')
-    if (staff.role === 'owner') setStaffRows(await api<StaffRow[]>('/staff'))
-  }
+  const ctx = useMemo<ConsoleCtx>(() => ({
+    staff, csrf, onSessionEnd, refreshBadges, notify: setNotice, go: (hash: string) => { location.hash = hash },
+  }), [staff, csrf, onSessionEnd, refreshBadges])
 
-  useEffect(() => { void reload().catch(fail) }, [])
-
-  async function act(path: string, body: Record<string, unknown>, after?: () => void) {
-    setBusy(true)
-    setError('')
-    setStatus('')
+  async function logout() {
     try {
-      await api(path, body, csrf)
-      if (path === '/logout') return onSessionEnd()
-      after?.()
-      setOperation(undefined)
-      setHistory(undefined)
-      setStatus('บันทึกแล้ว')
-      await reload()
-    } catch (err) {
-      fail(err)
+      await api('/logout', {}, csrf)
     } finally {
-      setBusy(false)
+      onSessionEnd()
     }
   }
 
-  function loadHistory(id: string) {
-    setError('')
-    setHistoryLoading(true)
-    void api<History[]>(`/companies/${id}/history`).then((rows) => setHistory({ id, rows })).catch(fail).finally(() => setHistoryLoading(false))
-  }
-
-  const company = data?.companies.find((item) => item.id === selected)
-  const needle = search.trim().toLowerCase()
-  const matches = data?.companies.filter((item) => `${item.tenant_code} ${item.tenant_name}`.toLowerCase().includes(needle))
-  const pending = (tenantId: string, code: ModuleCode) => data?.requests.some((request) => request.tenant_id === tenantId && request.module_code === code) === true
-  const pendingCount = data?.requests.length
-
-  const nav: { id: Tab, label: string, icon: keyof typeof icons, count?: number, alert?: boolean }[] = [
-    { id: 'companies', label: 'บริษัท', icon: 'building', count: data?.companies.length },
-    { id: 'requests', label: 'คำขอเปิดใช้', icon: 'inbox', count: pendingCount, alert: !!pendingCount },
-    ...(staff.role === 'owner' ? [{ id: 'provision' as const, label: 'Super User', icon: 'shield' as const }] : []),
-    ...(staff.role === 'owner' ? [{ id: 'staff' as const, label: 'เจ้าหน้าที่', icon: 'users' as const, count: staffRows?.length }] : []),
+  const groups: { label: string, items: NavItem[] }[] = [
+    { label: 'งานประจำ', items: [
+      { id: 'overview', label: 'ภาพรวม', icon: 'home' },
+      { id: 'approvals', label: 'รออนุมัติ', icon: 'inbox', count: badges.approvals },
+      // UIFIX2 S-S3 เมนูช่วยเหลือลูกค้าแสดงเฉพาะผู้มีสิทธิ์ support / support_approver (แบบเดียวกับเมนูผู้ใช้ทั้งระบบ)
+      ...(canSupport(staff) ? [{ id: 'support', label: 'ช่วยเหลือลูกค้า', icon: 'lifebuoy' as const, count: badges.support }] : []),
+      // HELP-CONTACT เรื่องที่ลูกค้าแจ้ง (เจ้าของ/สิทธิ์ support) ตัวนับ = รอเจ้าหน้าที่ตอบ
+      ...(canHelpdesk(staff) ? [{ id: 'helpdesk', label: 'เรื่องที่ลูกค้าแจ้ง', icon: 'chat' as const, count: helpdeskCount }] : []),
+    ] },
+    { label: 'ลูกค้า', items: [
+      { id: 'companies', label: 'บริษัทลูกค้า', icon: 'building' },
+      ...(canReadUsers(staff) ? [{ id: 'users', label: 'ผู้ใช้ทั้งระบบ', icon: 'users' as const }] : []),
+      ...(owner ? [{ id: 'provision', label: 'สร้างบริษัท / Super User', icon: 'shield' as const }] : []),
+    ] },
+    { label: 'ระบบและทีม', items: [
+      ...(owner ? [{ id: 'audit', label: 'บันทึกตรวจสอบ', icon: 'list' as const }, { id: 'team', label: 'ทีมผู้ให้บริการ', icon: 'key' as const }] : []),
+      ...(owner ? [{ id: 'contact', label: 'ช่องทางติดต่อ', icon: 'phone' as const }] : []), // HELP-CONTACT
+      { id: 'system', label: 'สถานะระบบ', icon: 'server' },
+    ] },
   ]
+  const known = groups.flatMap((g) => g.items.map((i) => i.id))
+  const page = known.includes(route.page) ? route.page : 'missing'
 
-  return <div className="shell">
-    <a className="skip" href="#content">ข้ามไปยังเนื้อหา</a>
-    <header className="topbar">
-      <Brand />
-      <div className="account">
-        <span className="avatar" aria-hidden="true"><Icon name="user" size={18} /></span>
-        <span className="account-text"><strong>{staff.display_name}</strong><small>{staff.role === 'owner' ? 'เจ้าของ' : 'เจ้าหน้าที่'}</small></span>
-        <button className="btn ghost" disabled={busy} onClick={() => void act('/logout', {})}><Icon name="logout" size={17} /><span>ออกจากระบบ</span></button>
-      </div>
-    </header>
-    <div className="frame">
-      <nav aria-label="ส่วนงาน" className="nav">
-        {nav.map((item) => <button key={item.id} className="nav-item" aria-current={tab === item.id ? 'page' : undefined} onClick={() => setTab(item.id)}>
-          <Icon name={item.icon} /><span>{item.label}</span>
-          {item.count !== undefined && <span className={item.alert ? 'count alert' : 'count'}>{item.count}</span>}
-        </button>)}
+  return <div className="app">
+    <a className="skip" href="#content" onClick={(event) => { event.preventDefault(); content.current?.focus() }}>ข้ามไปยังเนื้อหา</a>
+    <aside className="sidebar">
+      <a className="sidebar-brand" href="#/overview" aria-label="Dooldoo Service หน้าภาพรวม"><BrandLockup height={26} /></a>
+      <nav aria-label="เมนูหลัก" className="side-nav">
+        {groups.filter((g) => g.items.length).map((group) => <div key={group.label} className="side-group">
+          <h2 className="side-label">{group.label}</h2>
+          <ul>{group.items.map((item) => <li key={item.id}>
+            <a href={`#/${item.id}`} className="side-item" aria-current={route.page === item.id ? 'page' : undefined}>
+              <Icon name={item.icon} /><span>{item.label}</span>
+              {!!item.count && <span className="side-count" aria-label={`${item.count} รายการ`}>{item.count}</span>}
+            </a>
+          </li>)}</ul>
+        </div>)}
       </nav>
-      <main className="content" id="content" tabIndex={-1}>
-        {error && <Alert tone="error" onClose={() => setError('')}>{error}</Alert>}
-        {status && <Alert tone="success" onClose={() => setStatus('')}>{status}</Alert>}
-        {!data && error && <EmptyState icon="alert" title="โหลดข้อมูลไม่สำเร็จ" hint="ตรวจการเชื่อมต่อแล้วลองใหม่อีกครั้ง" />}
-        {!data && !error && <Skeleton rows={6} />}
-
-        {tab === 'companies' && data && <div className="split">
-          <section className="panel list-panel" aria-label="รายชื่อบริษัท">
-            <div className="search"><Icon name="search" size={17} />
-              <input type="search" aria-label="ค้นหาบริษัท" value={search} placeholder="ค้นหาชื่อหรือรหัสบริษัท" onChange={(e) => setSearch(e.target.value)} /></div>
-            <p className="list-meta" aria-live="polite">{needle ? `พบ ${matches?.length ?? 0} จาก ${data.companies.length} บริษัท` : `${data.companies.length} บริษัท`}</p>
-            {matches?.length === 0 && <EmptyState icon="search" title={data.companies.length ? 'ไม่พบบริษัท' : 'ยังไม่มีบริษัท'} hint={data.companies.length ? 'ลองค้นด้วยชื่อหรือรหัสอื่น' : undefined} />}
-            <ul className="company-list">
-              {matches?.map((item) => <li key={item.id}><button aria-pressed={item.id === selected} onClick={() => { setSelected(item.id); setHistory(undefined); setOperation(undefined) }}>
-                <strong>{item.tenant_name}</strong>
-                <span className="code">{item.tenant_code}</span>
-                <span className="mini">{codes.map((code) => <span key={code} className={item.modules[code] === true ? 'mini-chip allowed' : pending(item.id, code) ? 'mini-chip pending' : 'mini-chip'}>{shortLabels[code]}</span>)}</span>
-              </button></li>)}
-            </ul>
-          </section>
-
-          {company ? <section className="panel detail" aria-label={`สิทธิ์โมดูลของ ${company.tenant_name}`}>
-            <div className="detail-head">
-              <div><h2>{company.tenant_name}</h2><p className="code">{company.tenant_code}</p></div>
-              <button className="btn" disabled={historyLoading} onClick={() => loadHistory(company.id)}><Icon name="history" size={17} />{historyLoading ? 'กำลังโหลด…' : history?.id === company.id ? 'โหลดประวัติใหม่' : 'ดูประวัติ'}</button>
-            </div>
-            <div className="seg detail-tabs" role="tablist" aria-label="ข้อมูลบริษัท">
-              <button role="tab" aria-selected={detailTab === 'modules'} onClick={() => setDetailTab('modules')}>สิทธิ์โมดูล</button>
-              <button role="tab" aria-selected={detailTab === 'members'} onClick={() => setDetailTab('members')}>ผู้ใช้ในบริษัท</button>
-            </div>
-            {detailTab === 'members' && <TenantMembers tenantId={company.id} companyName={company.tenant_name} onSessionEnd={onSessionEnd} />}
-            {detailTab === 'modules' && <>
-            <h3 className="section-title">สิทธิ์โมดูล</h3>
-            <ul className="modules">{codes.map((code) => {
-              const granted = company.modules[code] === true
-              const waiting = !granted && pending(company.id, code)
-              const title = granted ? 'ถอนสิทธิ์' : 'อนุญาต'
-              return <li key={code}>
-                <div className="module-name"><strong>{labels[code]}</strong>
-                  {code === 'payroll' && !granted && company.modules.hr !== true && <small>ต้องอนุญาต HR ก่อน</small>}
-                  {waiting && <small>บริษัทส่งคำขอไว้ · ตอบได้ที่แท็บคำขอเปิดใช้</small>}
-                </div>
-                <Chip tone={granted ? 'allowed' : waiting ? 'pending' : 'denied'}>{granted ? 'อนุญาต' : waiting ? 'รออนุมัติ' : 'ไม่อนุญาต'}</Chip>
-                <button className={granted ? 'btn danger-outline' : 'btn primary'} disabled={busy} aria-label={`${title} ${labels[code]}`} onClick={() => setOperation({
-                  path: '/entitlements', title, context: <><b>{company.tenant_name}</b> · {labels[code]}</>,
-                  hint: 'หมายเหตุจะบันทึกไว้ในประวัติสิทธิ์ของบริษัท',
-                  body: { companyId: company.id, module: code, action: granted ? 'revoke' : 'grant' },
-                  cascade: granted && code === 'hr' && company.modules.payroll,
-                  danger: granted,
-                })}>{title}</button>
-              </li>
-            })}</ul>
-
-            {history?.id === company.id && <div className="history">
-              <h3 className="section-title">ประวัติสิทธิ์โมดูล</h3>
-              {history.rows.length ? <ol className="timeline">{history.rows.map((entry, i) => <li key={i} className={entry.action === 'grant' ? 'grant' : 'revoke'}>
-                <span className="tl-dot" aria-hidden="true"><Icon name={entry.action === 'grant' ? 'check' : 'x'} size={12} /></span>
-                <div>
-                  <strong>{entry.action === 'grant' ? 'อนุญาต' : 'ถอนสิทธิ์'} {labels[entry.module_code] ?? entry.module_code}</strong>
-                  <div className="meta">{timestamp.format(new Date(entry.created_at))} · {entry.actor}</div>
-                  {entry.note && <div className="note">{entry.note}</div>}
-                </div>
-              </li>)}</ol> : <EmptyState icon="history" title="ยังไม่มีประวัติ" />}
-            </div>}
-            </>}
-          </section> : <section className="panel detail"><EmptyState icon="building" title="เลือกบริษัทจากรายการ" hint="ดูและเปลี่ยนสิทธิ์โมดูล และดูผู้ใช้ในบริษัทได้ที่นี่" /></section>}
-        </div>}
-
-        {tab === 'requests' && data && <section className="panel" aria-label="คำขอที่รอตัดสิน">
-          <div className="panel-head"><h2>คำขอที่รอตัดสิน</h2><span className="meta">{data.requests.length} รายการ</span></div>
-          {data.requests.length === 0 && <EmptyState icon="inbox" title="ไม่มีคำขอที่รอตัดสิน" hint="คำขอเปิดใช้โมดูลจากบริษัทจะมาแสดงที่นี่" />}
-          <ul className="rows">{data.requests.map((request) => {
-            const tenant = data.companies.find((item) => item.id === request.tenant_id)
-            const context = <><b>{tenant?.tenant_name ?? ''}</b> · {labels[request.module_code]}</>
-            return <li key={request.id}>
-              <div className="row-main">
-                <div className="row-title"><strong>{tenant?.tenant_name}</strong><Chip tone="pending">ขอ{labels[request.module_code]}</Chip></div>
-                <div className="meta"><span className="code">{tenant?.tenant_code}</span> · {timestamp.format(new Date(request.requested_at))}{request.requested_by_name && ` · ${request.requested_by_name}`}</div>
-                {request.message && <p className="note quote">{request.message}</p>}
-              </div>
-              <div className="actions">
-                {(['reject', 'approve'] as const).map((decision) => {
-                  const title = decision === 'approve' ? 'อนุมัติ' : 'ปฏิเสธ'
-                  return <button key={decision} disabled={busy} className={decision === 'approve' ? 'btn primary' : 'btn danger-outline'} aria-label={`${title} ${tenant?.tenant_name ?? ''} ${labels[request.module_code]}`} onClick={() => setOperation({
-                    path: `/requests/${request.id}`, title, context, body: { decision }, danger: decision === 'reject',
-                    hint: 'หมายเหตุจะบันทึกไว้พร้อมผลการตัดสิน',
-                  })}><Icon name={decision === 'approve' ? 'check' : 'x'} size={16} />{title}</button>
-                })}
-              </div>
-            </li>
-          })}</ul>
-        </section>}
-
-        {tab === 'provision' && staff.role === 'owner' && <ProvisionPanel csrf={csrf} onSessionEnd={onSessionEnd} />}
-
-        {tab === 'staff' && staffRows && <div className="split staff-split">
-          <section className="panel">
-            <div className="panel-head"><h2>เพิ่มเจ้าหน้าที่</h2></div>
-            <form onSubmit={(event) => {
-              const form = event.currentTarget
-              void act('/staff', formValues(event), () => form.reset())
-            }}>
-              <Credentials add />
-              <button className="btn primary block" disabled={busy}><Icon name="plus" size={17} />เพิ่มเจ้าหน้าที่</button>
-            </form>
-          </section>
-          <section className="panel">
-            <div className="panel-head"><h2>บัญชีเจ้าหน้าที่</h2><span className="meta">{staffRows.length} บัญชี</span></div>
-            <ul className="rows">{staffRows.map((entry) => <li key={entry.id} className={entry.disabled_at ? 'is-disabled' : undefined}>
-              <span className="avatar" aria-hidden="true"><Icon name="user" size={18} /></span>
-              <div className="row-main"><div className="row-title"><strong>{entry.display_name}</strong>
-                {entry.role === 'owner' ? <span className="role owner">เจ้าของ</span> : entry.disabled_at ? <span className="role off">ปิดบัญชีแล้ว</span> : <span className="role">เจ้าหน้าที่</span>}</div>
-                <div className="meta">{entry.username}</div></div>
-              {entry.role === 'staff' && !entry.disabled_at && <button className="btn danger-outline" disabled={busy} aria-label={`ปิดบัญชี ${entry.display_name}`} onClick={() => setOperation({
-                path: `/staff/${entry.id}/disable`, title: 'ปิดบัญชี', context: <b>{entry.display_name}</b>, body: {}, danger: true,
-                hint: 'บัญชีที่ปิดแล้วจะเข้าสู่ระบบไม่ได้',
-              })}>ปิดบัญชี</button>}
-            </li>)}</ul>
-          </section>
-        </div>}
-      </main>
-    </div>
-
-    {operation && <OperationDialog operation={operation} busy={busy} error={error} onClose={() => { setOperation(undefined); setError('') }}
-      onSubmit={(body) => void act(operation.path, { ...operation.body, ...body })} />}
-  </div>
-}
-
-function OperationDialog({ operation, busy, error, onClose, onSubmit }: {
-  operation: Operation, busy: boolean, error: string, onClose: () => void, onSubmit: (values: Record<string, unknown>) => void,
-}) {
-  const [length, setLength] = useState(0)
-  const needsNote = operation.path === '/entitlements' || operation.path.startsWith('/requests/')
-  return <dialog ref={(element) => { if (element && !element.open) element.showModal() }} onCancel={(event) => {
-    event.preventDefault()
-    if (!busy) onClose()
-  }} aria-labelledby="operation-title" aria-describedby="operation-context">
-    <form onSubmit={(event) => onSubmit(formValues(event))}>
-      <div className="dialog-head">
-        <span className={operation.danger ? 'dialog-icon danger' : 'dialog-icon'}><Icon name={operation.danger ? 'alert' : 'check'} size={20} /></span>
-        <div><h2 id="operation-title">{operation.title}</h2><p id="operation-context" className="dialog-context">{operation.context}</p></div>
+      <div className="side-account">
+        <span className="avatar" aria-hidden="true">{staff.display_name.trim().slice(0, 1) || '?'}</span>
+        <span className="side-who"><strong>{staff.display_name}</strong><small>{owner ? 'เจ้าของ' : 'เจ้าหน้าที่'}{staff.permissions?.length ? ` · ${staff.permissions.length} สิทธิ์เพิ่ม` : ''}</small></span>
+        <div className="side-account-actions">
+          <button type="button" className="side-btn" onClick={() => setPasswordOpen(true)}><Icon name="key" size={16} />เปลี่ยนรหัสผ่าน</button>
+          <button type="button" className="side-btn" onClick={() => void logout()}><Icon name="logout" size={16} />ออกจากระบบ</button>
+        </div>
       </div>
-      {operation.cascade && <div className="callout"><Icon name="info" /><span>ระบบจะถอนสิทธิ์เงินเดือนพร้อม HR</span></div>}
-      {needsNote && <label><span>หมายเหตุ <span className="req">(จำเป็น)</span></span>
-        <textarea name="note" maxLength={500} rows={3} required onChange={(e) => setLength(e.target.value.length)} />
-        <span className="hint split-hint"><span>{operation.hint}</span><span>{length}/500</span></span></label>}
-      {!needsNote && <p className="hint">{operation.hint}</p>}
-      {error && <Alert tone="error">{error}</Alert>}
-      <div className="actions end"><button type="button" className="btn" disabled={busy} onClick={onClose}>ยกเลิก</button>
-        <button className={operation.danger ? 'btn danger' : 'btn primary'} disabled={busy}>{busy ? 'กำลังบันทึก…' : operation.title}</button></div>
-    </form>
-  </dialog>
+    </aside>
+    <main className="main" id="content" tabIndex={-1} ref={content}>
+      <div className="main-inner">
+        {notice && <div className="notice"><Alert tone="success" onClose={() => setNotice('')}>{notice}</Alert></div>}
+        {page === 'overview' && <OverviewPage ctx={ctx} />}
+        {page === 'approvals' && <ApprovalsPage ctx={ctx} />}
+        {page === 'support' && <>
+          <PageHeader title="ช่วยเหลือลูกค้า" purpose="คิวคำขอเข้าช่วยเหลือ เซสชันที่กำลังเปิดอยู่ และประวัติ เริ่มขอเข้าได้จากแท็บ ช่วยเหลือ ของแต่ละบริษัท"
+            action={<a className="btn" href="#/companies"><Icon name="building" size={16} />เลือกบริษัท</a>} />
+          <SupportPage onSessionEnd={onSessionEnd} />
+        </>}
+        {page === 'companies' && (route.id ? <CompanyPage key={route.id} ctx={ctx} id={route.id} tab={route.tab} /> : <CompaniesPage ctx={ctx} />)}
+        {page === 'users' && (route.id ? <UserPage key={route.id} ctx={ctx} id={route.id} /> : <UsersPage key={route.params.get('q') ?? ''} ctx={ctx} q={route.params.get('q') ?? ''} />)}
+        {page === 'provision' && owner && <>
+          <PageHeader title="สร้างบริษัท / Super User" purpose="ร่างคำขอสร้างบริษัทหรือเปลี่ยน Super User แล้วส่งให้ผู้อนุมัติยืนยันที่ Core (ขั้นตอนเดิม ไม่อนุมัติในคอนโซล)" />
+          <ProvisionPanel csrf={csrf} onSessionEnd={onSessionEnd} />
+        </>}
+        {page === 'audit' && owner && <>
+          <PageHeader title="บันทึกตรวจสอบ" purpose="ใครทำอะไร กับบริษัทไหน เมื่อไร กรองตามบริษัท เจ้าหน้าที่ การกระทำ หรือช่วงวันที่" />
+          {companies ? <AuditPanel companies={companies} onSessionEnd={onSessionEnd} /> : <Skeleton rows={5} />}
+        </>}
+        {page === 'team' && owner && <>
+          <PageHeader title="ทีมผู้ให้บริการ" purpose="เพิ่มเจ้าหน้าที่ กำหนดสิทธิ์ และรีเซ็ตรหัสผ่านแบบรหัสชั่วคราว" />
+          <PermissionGuide />
+          <StaffPanel me={staff} csrf={csrf} onSessionEnd={onSessionEnd} />
+        </>}
+        {page === 'system' && <SystemPage ctx={ctx} />}
+        {page === 'helpdesk' && <HelpdeskPage key={`${route.id}|${route.params.get('tenant') ?? ''}`} ctx={ctx} id={route.id} params={route.params} />}
+        {page === 'contact' && owner && <ContactSettingsPage ctx={ctx} />}
+        {page === 'missing' && <>
+          <PageHeader title="ไม่พบหน้านี้" purpose="ลิงก์อาจเก่า หรือคุณยังไม่มีสิทธิ์ใช้หน้านี้" />
+          <section className="panel"><EmptyState icon="info" title="กลับไปที่ภาพรวม" hint="เลือกเมนูจากแถบด้านซ้าย" /><div className="actions end"><a className="btn primary" href="#/overview">ไปหน้าภาพรวม</a></div></section>
+        </>}
+      </div>
+    </main>
+    {passwordOpen && <PasswordDialog csrf={csrf} onSessionEnd={onSessionEnd} onClose={(changed) => { setPasswordOpen(false); if (changed) setNotice('เปลี่ยนรหัสผ่านแล้ว') }} />}
+  </div>
 }
 
 createRoot(document.getElementById('root')!).render(<App />)

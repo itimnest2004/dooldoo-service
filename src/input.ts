@@ -1,9 +1,12 @@
 export class HttpError extends Error {
   readonly status: number
+  // FIX6-1224-B (R6-02) รหัสผิดพลาดที่หน้าจอใช้แยกเหตุ (เช่น CSRF_INVALID = เซสชันของแท็บไม่ตรง ไม่ใช่ผลปฏิเสธถาวร) ส่งใน body เป็น code
+  readonly code?: string
 
-  constructor(message: string, status = 400) {
+  constructor(message: string, status = 400, code?: string) {
     super(message)
     this.status = status
+    this.code = code
   }
 }
 
