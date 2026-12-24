@@ -25,6 +25,30 @@ export async function api<T>(path: string, body?: Record<string, unknown>, csrf?
   return result
 }
 
+// SVC-P2 ส่งออกไฟล์ (CSV): POST แบบเดียวกับ api() แล้วบันทึกไฟล์ผ่านลิงก์ชั่วคราว (blob) · ผิดพลาด = ApiError ข้อความไทยจาก server
+export async function downloadFile(path: string, body: Record<string, unknown>, csrf: string, fallbackName: string) {
+  const res = await fetch('/api' + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Service-Request': '1', 'X-CSRF-Token': csrf },
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) {
+    const result = await res.json().catch(() => ({})) as { error?: string, code?: string }
+    throw new ApiError(result.error ?? 'ส่งออกไม่สำเร็จ กรุณาลองใหม่', res.status, typeof result.code === 'string' ? result.code : undefined)
+  }
+  const blob = await res.blob()
+  const name = /filename="([\w.-]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? fallbackName
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return { rows: Number(res.headers.get('x-export-rows') ?? 0) }
+}
+
 export const formValues = (event: FormEvent<HTMLFormElement>) => {
   event.preventDefault()
   return Object.fromEntries(new FormData(event.currentTarget))
@@ -35,6 +59,7 @@ export const icons = {
   inbox: <><path d="M3 13.5 5.6 5.7A2 2 0 0 1 7.5 4.3h9a2 2 0 0 1 1.9 1.4L21 13.5" /><path d="M3 13.5V18a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4.5h-5.2a1 1 0 0 0-.9.6 3.2 3.2 0 0 1-5.8 0 1 1 0 0 0-.9-.6Z" /></>,
   users: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M16 4.7a3.5 3.5 0 0 1 0 6.6M18 14.2a6.5 6.5 0 0 1 3.5 5.8" /></>,
   search: <><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></>,
+  download: <><path d="M12 4v11" /><path d="m7 10.5 5 5 5-5" /><path d="M4.5 20h15" /></>,
   history: <><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5" /><path d="M3.5 3.8v4.7H8.2M12 7.5V12l3 2" /></>,
   check: <path d="m4.5 12.5 5 5 10-11" />,
   x: <path d="m6 6 12 12M18 6 6 18" />,

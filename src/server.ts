@@ -13,6 +13,7 @@ import { adminGet, adminPost, requireActiveStaff, staffList } from './admin.ts'
 import { endStaffSupport, supportGet, supportPost } from './support.ts'
 import { consoleGet, consolePost } from './console.ts'
 import { helpdeskBodyLimit, helpdeskGet, helpdeskPost } from './helpdesk.ts' // Lead Lock 24 ธ.ค. HELP-CONTACT
+import { bangkokTime, exportAuditCsv } from './report-export.ts'
 
 type Options = { origin: string, setupToken?: string, core?: CoreLink }
 const dist = new URL('../ui/dist/', import.meta.url)
@@ -219,6 +220,25 @@ export function createService(db: Database, { origin, setupToken, core = { missi
         const found = await provisionPost({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, body)
         if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
         return send(res, found)
+      }
+
+      if (path === '/api/audit/export') {
+        // SVC-P2 ส่งออกบันทึกการทำงานเป็น CSV: ตรวจ session/CSRF แบบเดียวกับคำขอเขียนอื่น อ่านและบันทึก audit ในธุรกรรมเดียว (บันทึกไม่ได้ = ไม่ส่งไฟล์)
+        const exported = await db.transaction(async (client) => {
+          const staff = await getSession(client, token, true)
+          if (!staff) throw new HttpError('กรุณาเข้าสู่ระบบ', 401)
+          const csrf = req.headers['x-csrf-token']
+          if (typeof csrf !== 'string' || !equalSecret(csrf, staff.csrf_token)) throw new HttpError('โทเคนคำขอไม่ถูกต้อง', 403, 'CSRF_INVALID')
+          requireActiveStaff(staff, 'POST', path)
+          return exportAuditCsv(client, staff, body)
+        })
+        const stamp = bangkokTime(new Date()).replace(/[-: ]/g, '').slice(0, 12)
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="audit-${stamp}.csv"`,
+          'X-Export-Rows': String(exported.rows),
+        })
+        return res.end(exported.csv)
       }
 
       const result = await db.transaction(async (client) => {

@@ -21,6 +21,7 @@
 | `src/core-client.ts` | ไคลเอนต์ mTLS ไป Core (RBAC-10) อ่านใบรับรองจาก env |
 | `src/provisioning.ts` | ร่างคำขอ สถานะอนุมัติ การส่ง/ลองซ้ำ และ provider audit |
 | `src/db-target.ts` | guard ฐาน test/production |
+| `src/report-export.ts`, `src/audit-labels.ts` | ส่งออกบันทึกการทำงานเป็น CSV (SVC-P2) / ป้ายไทยของการกระทำใน audit ใช้ร่วมกับหน้าจอ |
 | `src/schema.sql`, `src/migrate.ts` | ตาราง `dooldoo_service` |
 | `ui/src/main.tsx`, `ui/src/provisioning.tsx`, `ui/src/common.tsx` | หน้าจอหลัก / หน้า Super User / ส่วนร่วม |
-| `test/service.test.ts`, `test/provisioning.test.ts`, `test/core-client.test.ts`, `test/helpers/` | เทสต์ (Core จำลองผ่าน TLS ใบรับรองสร้างตอนรันเทสต์) |
+| `test/service.test.ts`, `test/provisioning.test.ts`, `test/core-client.test.ts`, `test/svc-p2.test.ts`, `test/helpers/` | เทสต์ (Core จำลองผ่าน TLS ใบรับรองสร้างตอนรันเทสต์) |

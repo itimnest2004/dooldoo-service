@@ -210,7 +210,7 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
         </>}
         {page === 'audit' && owner && <>
           <PageHeader title="บันทึกตรวจสอบ" purpose="ใครทำอะไร กับบริษัทไหน เมื่อไร กรองตามบริษัท เจ้าหน้าที่ การกระทำ หรือช่วงวันที่" />
-          {companies ? <AuditPanel companies={companies} onSessionEnd={onSessionEnd} /> : <Skeleton rows={5} />}
+          {companies ? <AuditPanel companies={companies} csrf={csrf} onSessionEnd={onSessionEnd} /> : <Skeleton rows={5} />}
         </>}
         {page === 'team' && owner && <>
           <PageHeader title="ทีมผู้ให้บริการ" purpose="เพิ่มเจ้าหน้าที่ กำหนดสิทธิ์ และรีเซ็ตรหัสผ่านแบบรหัสชั่วคราว" />

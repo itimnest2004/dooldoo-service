@@ -38,6 +38,7 @@ export const auditCodeText = (code: unknown) =>
 const ref = /^[\w.:-]{1,80}$/
 const scopes: Record<string, string> = { view: 'ดูอย่างเดียว', edit: 'แก้ไขได้' }
 const modes: Record<string, string> = { grant: 'ตามที่บริษัทอนุญาต', break_glass: 'ฉุกเฉิน (อนุมัติสองคน)' }
+const reports: Record<string, string> = { audit: 'บันทึกการทำงาน' }
 const kinds: Record<string, string> = { phone: 'โทรศัพท์', email: 'อีเมล', line: 'LINE', web: 'เว็บไซต์' }
 const yes = (value: unknown) => value === true ? 'ใช่' : null
 const count = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0 ? String(value) : null
@@ -64,6 +65,9 @@ const factRules: [key: string, label: string, format: (value: unknown) => string
   ['draftId', 'เลขร่าง', refOf],
   ['approvalId', 'เลขการอนุมัติ', refOf],
   ['accessId', 'เลขการเข้าช่วยเหลือ', refOf],
+  // SVC-P2 ส่งออกรายงาน
+  ['report', 'รายงาน', (v) => typeof v === 'string' ? reports[v] ?? null : null],
+  ['rows', 'จำนวนแถวที่ส่งออก', count],
 ]
 
 // detail ที่หน้าจอใช้สรุปบรรทัดเดียว (detailSummary ใน ui/src/admin.tsx) เท่านั้น

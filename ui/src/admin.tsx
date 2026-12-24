@@ -3,7 +3,8 @@ import type { Staff, StaffPermission } from '../../src/auth.ts'
 import type { Company } from '../../src/entitlements.ts'
 // MOD-HR-1224 หน้าจอแสดงตามโมดูลเสริม: HR (รวมเงินเดือน) และขนส่ง
 import { addons as moduleLabels, modules as codeLabels, type AddonCode as ModuleCode } from '../../src/modules.ts'
-import { Alert, ApiError, Brand, Chip, EmptyState, Icon, Skeleton, api, formValues, useRestoreFocus, type icons } from './common.tsx'
+import { actionLabels } from '../../src/audit-labels.ts'
+import { Alert, ApiError, Brand, Chip, EmptyState, Icon, Skeleton, api, downloadFile, formValues, useRestoreFocus, type icons } from './common.tsx'
 import { SupportAccessPanel } from './support.tsx'
 
 // CON-ADMIN (CON-1223) หน้าจอดูแลลูกค้าของผู้ให้บริการ: หน้าแรกสรุป ข้อมูลบริษัท บันทึก audit จัดการเจ้าหน้าที่ และเปลี่ยนรหัสผ่าน
@@ -168,35 +169,7 @@ export function matchesFilter(company: Company, filter: CompanyFilter, hasReques
 
 // ---------------- บันทึก audit ----------------
 
-export const actionLabels: Record<string, string> = {
-  setup: 'ตั้งค่าบัญชีเจ้าของ', login: 'เข้าสู่ระบบ', logout: 'ออกจากระบบ',
-  grant: 'อนุญาตโมดูล', revoke: 'ถอนสิทธิ์โมดูล', approve: 'อนุมัติคำขอโมดูล', reject: 'ปฏิเสธคำขอโมดูล',
-  add_staff: 'เพิ่มเจ้าหน้าที่', disable_staff: 'ระงับเจ้าหน้าที่', enable_staff: 'เปิดบัญชีเจ้าหน้าที่', rename_staff: 'แก้ชื่อเจ้าหน้าที่',
-  staff_permissions: 'แก้สิทธิ์เจ้าหน้าที่', reset_password: 'รีเซ็ตรหัสผ่าน', change_password: 'เปลี่ยนรหัสผ่าน',
-  draft_created: 'สร้างร่าง', submit: 'ส่งไป Core', retry: 'ส่งซ้ำไป Core', result: 'ผลจาก Core', executed: 'Core ดำเนินการแล้ว',
-  stale_result: 'ผลของรอบเก่า', approval_checked: 'ตรวจสถานะอนุมัติ', cancelled: 'ยกเลิกร่าง', superseded: 'เปลี่ยนผู้ใช้เป้าหมาย', expired: 'ร่างหมดอายุ',
-  // CON-SUPPORT / SVC-REDESIGN
-  'support.request': 'ขอเข้าช่วยเหลือ', 'support.approve': 'อนุมัติเข้าช่วยเหลือฉุกเฉิน', 'support.reject': 'ปฏิเสธเข้าช่วยเหลือ',
-  'support.cancel': 'ยกเลิกคำขอเข้าช่วยเหลือ', 'support.enter': 'เข้าช่วยเหลือบริษัท', 'support.exit': 'ยุติการเข้าช่วยเหลือ', 'support.launch_failed': 'เข้าช่วยเหลือไม่สำเร็จ',
-  'tenant.suspend_request': 'ขอระงับบริษัท', 'tenant.resume_request': 'ขอเปิดบริษัทอีกครั้ง',
-  'tenant.suspend': 'ระงับบริษัท', 'tenant.resume': 'เปิดบริษัทอีกครั้ง', 'tenant.suspend_failed': 'ระงับบริษัทไม่สำเร็จ', 'tenant.resume_failed': 'เปิดบริษัทไม่สำเร็จ',
-  'tenant.suspend_reject': 'ปฏิเสธคำขอระงับบริษัท', 'tenant.resume_reject': 'ปฏิเสธคำขอเปิดบริษัท',
-  'tenant.suspend_cancel': 'ยกเลิกคำขอระงับบริษัท', 'tenant.resume_cancel': 'ยกเลิกคำขอเปิดบริษัท',
-  'company.note': 'เพิ่มบันทึกการติดต่อ', 'user.sessions_revoke': 'บังคับผู้ใช้ออกจากระบบ', 'user.unlock': 'ปลดล็อกผู้ใช้',
-  'user.suspend': 'ระงับผู้ใช้ทั้งระบบ', 'user.resume': 'คืนสิทธิ์ผู้ใช้',
-  // UIFIX2 S-M4 action ใหม่ของ SVC-FIX (ไม่มีสิทธิ์/Core ปฏิเสธ = ถูกปฏิเสธ · เชื่อมต่อไม่ได้ = ไม่สำเร็จ · Core ไม่ตอบผล = ยังไม่ทราบผล)
-  'tenant.suspend_unknown': 'ระงับบริษัท ยังไม่ทราบผลจาก Core', 'tenant.resume_unknown': 'เปิดบริษัท ยังไม่ทราบผลจาก Core',
-  'tenant.suspend_expired': 'คำขอระงับบริษัทหมดอายุ', 'tenant.resume_expired': 'คำขอเปิดบริษัทหมดอายุ',
-  'tenant.request_denied': 'ขอระงับ/เปิดบริษัทถูกปฏิเสธ', 'tenant.approve_denied': 'อนุมัติระงับ/เปิดบริษัทถูกปฏิเสธ',
-  'tenant.reject_denied': 'ไม่อนุมัติระงับ/เปิดบริษัทถูกปฏิเสธ', 'tenant.cancel_denied': 'ยกเลิกคำขอระงับ/เปิดบริษัทถูกปฏิเสธ',
-  'user.sessions_revoke_denied': 'บังคับผู้ใช้ออกจากระบบถูกปฏิเสธ', 'user.unlock_denied': 'ปลดล็อกผู้ใช้ถูกปฏิเสธ',
-  'user.suspend_denied': 'ระงับผู้ใช้ถูกปฏิเสธ', 'user.resume_denied': 'คืนสิทธิ์ผู้ใช้ถูกปฏิเสธ',
-  'user.sessions_revoke_failed': 'บังคับผู้ใช้ออกจากระบบไม่สำเร็จ', 'user.unlock_failed': 'ปลดล็อกผู้ใช้ไม่สำเร็จ',
-  'user.suspend_failed': 'ระงับผู้ใช้ไม่สำเร็จ', 'user.resume_failed': 'คืนสิทธิ์ผู้ใช้ไม่สำเร็จ',
-  // HELP-CONTACT เรื่องที่ลูกค้าแจ้ง / ช่องทางติดต่อ
-  'helpdesk.reply': 'ตอบเรื่องที่ลูกค้าแจ้ง', 'helpdesk.close': 'ปิดเรื่องที่ลูกค้าแจ้ง', 'helpdesk.reopen': 'เปิดเรื่องที่ลูกค้าแจ้งอีกครั้ง',
-  'helpdesk.contact': 'แก้ช่องทางติดต่อที่ลูกค้าเห็น',
-}
+export { actionLabels }
 export const auditActionGroups: { label: string, actions: string[] }[] = [
   { label: 'บริษัทลูกค้า', actions: ['tenant.suspend_request', 'tenant.suspend', 'tenant.suspend_reject', 'tenant.resume_request', 'tenant.resume', 'tenant.resume_reject', 'company.note', 'grant', 'revoke', 'approve', 'reject'] },
   { label: 'ระงับ/เปิดบริษัท: ไม่สำเร็จ ถูกปฏิเสธ หรือหมดอายุ', actions: ['tenant.suspend_failed', 'tenant.resume_failed', 'tenant.suspend_unknown', 'tenant.resume_unknown', 'tenant.suspend_expired', 'tenant.resume_expired', 'tenant.suspend_cancel', 'tenant.resume_cancel', 'tenant.request_denied', 'tenant.approve_denied', 'tenant.reject_denied', 'tenant.cancel_denied'] },
@@ -204,7 +177,7 @@ export const auditActionGroups: { label: string, actions: string[] }[] = [
   { label: 'ผู้ใช้ทั้งระบบ: ไม่สำเร็จหรือถูกปฏิเสธ', actions: ['user.sessions_revoke_denied', 'user.unlock_denied', 'user.suspend_denied', 'user.resume_denied', 'user.sessions_revoke_failed', 'user.unlock_failed', 'user.suspend_failed', 'user.resume_failed'] },
   { label: 'ช่วยเหลือลูกค้า', actions: ['support.request', 'support.approve', 'support.reject', 'support.enter', 'support.exit'] },
   { label: 'เรื่องที่ลูกค้าแจ้ง', actions: ['helpdesk.reply', 'helpdesk.close', 'helpdesk.reopen', 'helpdesk.contact'] },
-  { label: 'ทีมผู้ให้บริการ', actions: ['login', 'logout', 'add_staff', 'disable_staff', 'enable_staff', 'rename_staff', 'staff_permissions', 'reset_password', 'change_password', 'setup'] },
+  { label: 'ทีมผู้ให้บริการ', actions: ['login', 'logout', 'add_staff', 'disable_staff', 'enable_staff', 'rename_staff', 'staff_permissions', 'reset_password', 'change_password', 'setup', 'report.export'] },
   { label: 'สร้างบริษัท / Super User (Core)', actions: ['draft_created', 'submit', 'retry', 'result', 'executed', 'approval_checked', 'cancelled', 'superseded', 'expired', 'stale_result'] },
 ]
 
@@ -244,13 +217,30 @@ export function AuditRows({ items, compact = false, hideTenant = false }: { item
 
 type StaffRow = Staff & { disabled_at: string | null, password_must_change: boolean, created_at: string, last_login_at: string | null, active_sessions: number }
 
-export function AuditPanel({ companies, onSessionEnd }: { companies: Company[], onSessionEnd: () => void }) {
+export function AuditPanel({ companies, csrf, onSessionEnd }: { companies: Company[], csrf: string, onSessionEnd: () => void }) {
   const [items, setItems] = useState<AuditItem[]>()
   const [next, setNext] = useState<string | null>(null)
   const [query, setQuery] = useState<URLSearchParams>(new URLSearchParams())
   const [staffRows, setStaffRows] = useState<StaffRow[]>([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [exported, setExported] = useState('')
+
+  // SVC-P2 ส่งออก CSV ตามตัวกรองที่ใช้ค้นล่าสุด (ชุดเดียวกับรายการที่แสดง) ไม่ใช่ค่าที่พิมพ์ค้างไว้แต่ยังไม่กดค้นหา
+  async function exportCsv() {
+    setExporting(true)
+    setError('')
+    setExported('')
+    try {
+      const { rows } = await downloadFile('/audit/export', Object.fromEntries(query), csrf, 'audit.csv')
+      setExported(`ส่งออก ${rows.toLocaleString('th-TH')} รายการแล้ว (บันทึกการส่งออกไว้ในบันทึกตรวจสอบ)`)
+    } catch (err) {
+      fail(err, onSessionEnd, setError)
+    } finally {
+      setExporting(false)
+    }
+  }
 
   async function load(params: URLSearchParams, cursor?: string) {
     setLoading(true)
@@ -282,7 +272,9 @@ export function AuditPanel({ companies, onSessionEnd }: { companies: Company[], 
   }
 
   return <section className="panel" aria-label="บันทึกการทำงาน">
-    <div className="panel-head wrap"><h2>บันทึกการทำงาน</h2><span className="meta">บันทึกแบบเพิ่มอย่างเดียว ของคอนโซลและคำขอที่ส่ง Core</span></div>
+    <div className="panel-head wrap"><h2>บันทึกการทำงาน</h2><span className="meta">บันทึกแบบเพิ่มอย่างเดียว ของคอนโซลและคำขอที่ส่ง Core</span>
+      <button type="button" className="btn" disabled={exporting || !items?.length} onClick={() => void exportCsv()}
+        title="ส่งออกตามตัวกรองที่ค้นล่าสุด เปิดด้วย Excel ได้"><Icon name="download" size={17} />{exporting ? 'กำลังส่งออก…' : 'ส่งออก CSV'}</button></div>
     <form className="audit-filters" onSubmit={search}>
       <label className="wide">ค้นหา<input type="search" name="q" maxLength={100} placeholder="ชื่อเจ้าหน้าที่ บริษัท หรือรหัสอ้างอิงคำขอ" /></label>
       <label>แหล่ง<select name="source" defaultValue=""><option value="">ทั้งหมด</option><option value="console">คอนโซล</option><option value="provision">คำขอ Core (Super User/บริษัท)</option></select></label>
@@ -299,6 +291,7 @@ export function AuditPanel({ companies, onSessionEnd }: { companies: Company[], 
       </div>
     </form>
     {error && <Alert tone="error" onClose={() => setError('')}>{error}</Alert>}
+    {exported && <Alert tone="success" onClose={() => setExported('')}>{exported}</Alert>}
     {/* UIFIX2 S-S2 โหลดครั้งแรกพลาด: ไม่ค้าง Skeleton ให้ปุ่มลองใหม่แทน */}
     {!items && !error && <Skeleton rows={5} />}
     {!items && error && <button type="button" className="btn" disabled={loading} onClick={() => void load(query)}><Icon name="refresh" size={16} />ลองอีกครั้ง</button>}
