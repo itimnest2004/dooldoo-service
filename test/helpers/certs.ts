@@ -37,7 +37,8 @@ function pem(label: string, data: Buffer) {
 
 export type Identity = { cert: string, key: string, privateKey: KeyObject }
 
-function issue(subject: string, issuer: { name: string, key: KeyObject }, ca: boolean, now = new Date()): Identity {
+// SVC-OPS-1229 แพ็ก 3 days = อายุใบ (ค่าเดิม 1 วัน) ใช้สร้างใบอายุสั้นทดสอบการเตือน
+function issue(subject: string, issuer: { name: string, key: KeyObject }, ca: boolean, now = new Date(), days = 1): Identity {
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
   const extensions = [
     extension('2.5.29.19', true, seq(...(ca ? [bool(true)] : []))),
@@ -50,7 +51,7 @@ function issue(subject: string, issuer: { name: string, key: KeyObject }, ca: bo
   const serial = Buffer.concat([Buffer.from([0x01]), randomBytes(8)])
   const tbs = seq(
     der(0xa0, der(0x02, Buffer.from([2]))), der(0x02, serial), ecdsaSha256, name(issuer.name),
-    seq(utcTime(new Date(now.getTime() - 3_600_000)), utcTime(new Date(now.getTime() + 86_400_000))),
+    seq(utcTime(new Date(now.getTime() - 3_600_000)), utcTime(new Date(now.getTime() + days * 86_400_000))),
     name(subject), publicKey.export({ type: 'spki', format: 'der' }), der(0xa3, seq(...extensions)),
   )
   const signature = sign('sha256', tbs, { key: issuer.key, dsaEncoding: 'der' })
@@ -92,6 +93,11 @@ export function testPki() {
     paths: { ca: write('ca.pem', ca.cert), cert: write('client.pem', client.cert), key: write('client.key', client.key) },
     strangerPaths: { ca: write('ca.pem', ca.cert), cert: write('stranger.pem', stranger.cert), key: write('stranger.key', stranger.key) },
     write,
+    // SVC-OPS-1229 แพ็ก 3 ใบ client จาก CA เดียวกัน อายุตามวันที่กำหนด
+    clientFor: (days: number) => {
+      const id = issue('dooldoo-service', { name: ca.name, key: ca.privateKey }, false, new Date(), days)
+      return { ca: join(dir, 'ca.pem'), cert: write(`client-${days}d.pem`, id.cert), key: write(`client-${days}d.key`, id.key) }
+    },
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   }
 }

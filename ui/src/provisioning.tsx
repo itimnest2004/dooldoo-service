@@ -10,7 +10,7 @@ const uuidPattern = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 
 type CoreStatus = { enabled: boolean, message: string, missing: string[] }
 type TenantSummary = { tenantId: string, tenantCode: string, companyName: string, status: 'active' | 'suspended', entitlements: Record<ModuleCode, boolean> }
-type Operation = 'create_tenant' | 'assign_super_user' | 'revoke_super_user'
+type Operation = 'create_tenant' | 'assign_super_user' | 'revoke_super_user' | 'reissue_super_user_invite'
 type DraftStatus = 'drafted' | 'approved' | 'submitting' | 'unconfirmed' | 'executed' | 'rejected' | 'expired' | 'failed' | 'cancelled'
 type Draft = {
   id: string, operation: Operation, tenantId: string | null, tenantLabel: string, approvalId: string, idempotencyKey: string, confirmationRef: string,
@@ -30,9 +30,14 @@ type TimelineEntry = {
   id: number, action: string, outcome: string | null, http_status: number | null, core_request_id: string | null, attempt_id: string | null,
   staff_name: string, created_at: string, draft_id?: string, tenant_label?: string, operation?: Operation, detail?: Record<string, unknown>,
 }
+// SVC-OPS-1229 แพ็ก 1 ผู้อนุมัติตัดสินในหน้าอนุมัติของ Core (ที่อยู่หน้า + ขั้นตอน ไม่มีรหัสลับ) · ลิงก์เชิญแสดงครั้งเดียวไม่เก็บ
+type ApproverPortal = { url: string | null, problem: string | null, steps: string[] }
+type ApprovalRequest = { sent: boolean, message: string }
+type Invitation = { link: string, username: string, expiresAt: string | null, companyName: string }
 type View = 'tenants' | 'drafts' | 'audit'
 type Dialog =
   | { kind: 'create' }
+  | { kind: 'reissue', detail: TenantDetail }
   | { kind: 'super', action: 'assign' | 'revoke', detail: TenantDetail }
   | { kind: 'submit', draft: Draft }
   | { kind: 'cancel', draft: Draft }
@@ -49,9 +54,12 @@ const statusInfo: Record<DraftStatus, { label: string, tone: 'allowed' | 'pendin
   failed: { label: 'Core ปฏิเสธ', tone: 'bad' },
   cancelled: { label: 'ยกเลิกแล้ว', tone: 'denied' },
 }
-const operationLabel: Record<Operation, string> = { create_tenant: 'สร้างบริษัท + Super User คนแรก', assign_super_user: 'แต่งตั้ง Super User', revoke_super_user: 'ถอน Super User' }
+const operationLabel: Record<Operation, string> = {
+  create_tenant: 'สร้างบริษัท + Super User คนแรก', assign_super_user: 'แต่งตั้ง Super User', revoke_super_user: 'ถอน Super User',
+  reissue_super_user_invite: 'ออกลิงก์เชิญ Super User คนแรกใหม่',
+}
 const actionLabel: Record<string, string> = {
-  draft_created: 'เตรียมร่างคำขอ', submit: 'ส่งไป Core', retry: 'ลองส่งซ้ำด้วยคีย์เดิม', result: 'ผลจาก Core', executed: 'Core ดำเนินการแล้ว',
+  draft_created: 'เตรียมร่างคำขอ', approval_requested: 'ส่งให้ผู้อนุมัติในหน้าอนุมัติของ Core', submit: 'ส่งไป Core', retry: 'ลองส่งซ้ำด้วยคีย์เดิม', result: 'ผลจาก Core', executed: 'Core ดำเนินการแล้ว',
   approval_checked: 'ตรวจสถานะอนุมัติ', cancelled: 'ยกเลิกร่าง', expired: 'ร่างหมดอายุ', superseded: 'เปลี่ยนผู้ใช้เป้าหมาย (ยกเลิกร่างนี้ สร้างร่างใหม่)',
 }
 const steps: DraftStatus[][] = [['drafted'], ['approved', 'submitting', 'unconfirmed'], ['executed']]
@@ -59,6 +67,7 @@ const steps: DraftStatus[][] = [['drafted'], ['approved', 'submitting', 'unconfi
 const summaryLabels: Record<string, string> = {
   companyName: 'ชื่อบริษัท', vatRate: 'อัตรา VAT (%)', taxIdProvided: 'ระบุเลขภาษี', initialSuperUserId: 'Super User คนแรก (บัญชี Core)',
   action: 'การดำเนินการ', userId: 'ผู้ใช้ (บัญชี Core)', expectedRbacRevision: 'รุ่นข้อมูลสิทธิ์ที่คาดไว้',
+  firstSuperUser: 'ลูกค้าที่จะเชิญเป็น Super User คนแรก',
 }
 // UI-RBAC #9 รหัสผิดพลาดจาก Core/Service แปลเป็นข้อความไทย รหัสดิบเก็บไว้ในส่วนพับสำหรับตรวจสอบ
 const errorCodeLabel: Record<string, string> = {
@@ -86,9 +95,14 @@ const shortValue = (value: string) => (uuidLike.test(value) ? `#${value.slice(0,
 function summaryText(key: string, value: unknown) {
   if (key === 'taxIdProvided') return value ? 'ระบุแล้ว (ไม่แสดงเลข)' : 'ไม่ระบุ'
   if (key === 'action') return value === 'assign' ? 'แต่งตั้ง' : 'ถอน'
+  if (key === 'firstSuperUser' && value && typeof value === 'object') {
+    const first = value as { username?: string, displayName?: string }
+    return `ชื่อผู้ใช้ ${first.username ?? ''} (${first.displayName ?? ''}) · ยังไม่มีบัญชี ได้ลิงก์เชิญหลัง Core สร้างบริษัท`
+  }
   return String(value)
 }
-const summaryEntries = (draft: Draft) => Object.entries(draft.summary).map(([key, value]): [string, string] => [summaryLabels[key] ?? key, summaryText(key, value)])
+const summaryEntries = (draft: Draft) => Object.entries(draft.summary).filter(([, value]) => value !== undefined && value !== null)
+  .map(([key, value]): [string, string] => [summaryLabels[key] ?? key, summaryText(key, value)])
 
 const short = (id: string | null | undefined) => (id ? id.slice(0, 8) : '')
 const when = (value: string) => timestamp.format(new Date(value))
@@ -167,6 +181,50 @@ function Handoff({ draft, handoff: given, target }: { draft: Draft, handoff?: Ha
   </div>
 }
 
+// SVC-OPS-1229 แพ็ก 1 ทางหลัก: ผู้อนุมัติคนที่สองเปิดหน้าอนุมัติของ Core เข้าสู่ระบบด้วยบัญชีของตัวเอง แล้วตัดสินที่นั่น
+function ApproverSteps({ portal, draft, busy, onResend }: { portal?: ApproverPortal | null, draft: Draft, busy: boolean, onResend: () => void }) {
+  return <div className="handoff approver-steps">
+    <div className="handoff-head"><strong>ให้ผู้อนุมัติอนุมัติในหน้าอนุมัติของ Core</strong>
+      <span className="actions wrap">
+        {portal?.url && <CopyButton text={portal.url} label="คัดลอกที่อยู่หน้าอนุมัติ" />}
+        {draft.status === 'drafted' && !draft.maybeSent && <button type="button" className="btn" disabled={busy} onClick={onResend}><Icon name="send" size={16} />ส่งให้ผู้อนุมัติอีกครั้ง</button>}
+      </span></div>
+    {portal === undefined ? <p className="hint">กำลังโหลดขั้นตอน…</p> : <>
+      {portal?.url ? <p className="code approver-url">{portal.url}</p>
+        : <div className="callout warn"><Icon name="alert" /><span>{portal?.problem ?? 'ยังไม่ได้ตั้งที่อยู่หน้าจอ Core'} ผู้อนุมัติยังเปิดหน้าอนุมัติจากที่อยู่หน้าจอ Core ตามด้วย #approver ได้</span></div>}
+      <ol className="steps-list">{(portal?.steps ?? []).map((step, i) => <li key={i}>{step}</li>)}</ol>
+      <p className="hint">ผู้อนุมัติเห็นสรุปคำขอนี้ (ชื่อบริษัท ผู้รับสิทธิ์ เหตุผล เลขภาษีแบบปิดบางหลัก) ในหน้าอนุมัติแล้ว ไม่ต้องส่งรายละเอียดอื่น · คอนโซลนี้ไม่มีปุ่มอนุมัติ</p>
+    </>}
+  </div>
+}
+
+// SVC-OPS-1229 แพ็ก 1 ลิงก์เชิญใช้ครั้งเดียว: แสดงเฉพาะในหน้านี้ตอนนี้ ไม่เก็บในระบบ ปิดแล้วดูอีกไม่ได้ (หายต้องออกลิงก์ใหม่ผ่านการอนุมัติ)
+function InvitationOnce({ invitation, onClose }: { invitation: Invitation, onClose: () => void }) {
+  const [copied, setCopied] = useState(false)
+  useRestoreFocus()
+  return <dialog ref={(element) => { if (element && !element.open) element.showModal() }} onCancel={(event) => event.preventDefault()}
+    aria-labelledby="invite-once-title" className="invite-once">
+    <div className="dialog-head">
+      <span className="dialog-icon"><Icon name="check" size={20} /></span>
+      <div><h2 id="invite-once-title">ลิงก์เชิญ Super User คนแรก</h2><p className="dialog-context"><b>{invitation.companyName}</b></p></div>
+    </div>
+    <div className="callout warn"><Icon name="alert" /><span><b>แสดงครั้งเดียวเท่านั้น</b> ระบบไม่เก็บลิงก์นี้ ปิดหน้าต่างแล้วดูอีกไม่ได้ ถ้าลิงก์หายให้ออกลิงก์ใหม่ (ต้องอนุมัติใหม่)</span></div>
+    <label><span>ลิงก์เชิญ</span>
+      <textarea readOnly rows={3} value={invitation.link} onFocus={(e) => e.currentTarget.select()} className="code invite-link" aria-describedby="invite-once-hint" /></label>
+    <Facts items={[
+      ['ชื่อผู้ใช้ที่ลูกค้าต้องพิมพ์', <span className="code">{invitation.username}</span>],
+      ['ลิงก์หมดอายุ', invitation.expiresAt ? when(invitation.expiresAt) : '—'],
+    ]} />
+    <p id="invite-once-hint" className="hint">ส่งลิงก์ให้เจ้าของบริษัทเองทางช่องทางที่ปลอดภัย และแจ้งชื่อผู้ใช้แยกอีกช่องทางหนึ่ง ลูกค้าเปิดลิงก์ พิมพ์ชื่อผู้ใช้ ตั้งรหัสผ่านเอง แล้วเป็น Super User ของบริษัทนี้ ผู้ที่มีบัญชีอยู่แล้วใช้ลิงก์นี้ไม่ได้</p>
+    <div className="actions end">
+      <button type="button" className="btn" onClick={() => {
+        void navigator.clipboard?.writeText(invitation.link).then(() => setCopied(true)).catch(() => undefined)
+      }}><Icon name={copied ? 'check' : 'copy'} size={16} />{copied ? 'คัดลอกแล้ว' : 'คัดลอกลิงก์'}</button>
+      <button type="button" className="btn primary" onClick={onClose}>คัดลอกแล้ว ปิดหน้าต่าง</button>
+    </div>
+  </dialog>
+}
+
 function Timeline({ rows, showDraft = false }: { rows: TimelineEntry[], showDraft?: boolean }) {
   if (!rows.length) return <EmptyState icon="history" title="ยังไม่มีประวัติ" />
   return <ol className="timeline">{rows.map((row) => {
@@ -199,6 +257,8 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
   const [draftId, setDraftId] = useState('')
   const [draftTimeline, setDraftTimeline] = useState<TimelineEntry[]>()
   const [handoff, setHandoff] = useState<Handoff | null>()
+  const [portal, setPortal] = useState<ApproverPortal | null>() // SVC-OPS-1229 แพ็ก 1
+  const [invitation, setInvitation] = useState<Invitation>() // SVC-OPS-1229 แพ็ก 1 อยู่ในหน่วยความจำของหน้าเท่านั้น
   const [links, setLinks] = useState<DraftLinks>()
   const [audit, setAudit] = useState<TimelineEntry[]>()
   const [dialog, setDialog] = useState<Dialog>()
@@ -265,14 +325,16 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
     setDraftId(id)
     setDraftTimeline(undefined)
     setHandoff(undefined)
+    setPortal(undefined)
     setLinks(undefined)
     try {
-      const result = await api<{ draft: Draft, timeline: TimelineEntry[], handoff: Handoff | null } & DraftLinks>(`/provision/drafts/${id}`)
+      const result = await api<{ draft: Draft, timeline: TimelineEntry[], handoff: Handoff | null, approverPortal: ApproverPortal | null } & DraftLinks>(`/provision/drafts/${id}`)
       setDrafts((rows) => rows?.map((row) => row.id === id ? result.draft : row))
       // ไทม์ไลน์และข้อมูลผู้อนุมัติต้องเป็นของร่างที่แสดงอยู่เท่านั้น
       if (openingDraft.current === id) {
         setDraftTimeline(result.timeline)
         setHandoff(result.handoff)
+        setPortal(result.approverPortal)
         setLinks({ target: result.target, supersedes: result.supersedes, supersededBy: result.supersededBy })
       }
     } catch (err) {
@@ -318,10 +380,12 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
   }
 
   async function createDraft(body: Record<string, unknown>) {
-    const draft = await post<Draft>('/provision/drafts', body)
+    const draft = await post<Draft & { approvalRequest?: ApprovalRequest }>('/provision/drafts', body)
     if (!draft) return
     setDialog(undefined)
-    setStatus('สร้างร่างคำขอแล้ว ส่งรายละเอียดให้ผู้อนุมัติใน Core ตรวจและอนุมัติ')
+    // SVC-OPS-1229 แพ็ก 1 ร่างถูกส่งให้ผู้อนุมัติในหน้าอนุมัติของ Core ทันที (ส่งไม่สำเร็จ = กดส่งอีกครั้งได้)
+    if (draft.approvalRequest && !draft.approvalRequest.sent) setError(`สร้างร่างแล้ว แต่ส่งให้ผู้อนุมัติไม่สำเร็จ: ${draft.approvalRequest.message}`)
+    else setStatus('สร้างร่างคำขอแล้ว และส่งให้ผู้อนุมัติในหน้าอนุมัติของ Core แล้ว ส่งที่อยู่หน้าอนุมัติให้ผู้อนุมัติคนที่สอง')
     // ตั้งร่างใหม่ก่อนเปลี่ยนมุมมอง: effect ของ view จะโหลดรายการด้วย draftId นี้ ไม่ย้อนไปเปิดร่างเดิม (RBAC-203d)
     openingDraft.current = draft.id
     setDraftId(draft.id)
@@ -346,12 +410,23 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
   }
 
   async function submitDraft(draft: Draft, body: Record<string, unknown>) {
-    const result = await post<{ draft: Draft, ok: boolean, message?: string }>(`/provision/drafts/${draft.id}/submit`, body)
+    const result = await post<{ draft: Draft, ok: boolean, message?: string, invitation?: Omit<Invitation, 'companyName'> }>(`/provision/drafts/${draft.id}/submit`, body)
     if (!result) return
     setDialog(undefined)
+    if (result.invitation) setInvitation({ ...result.invitation, companyName: draft.tenantLabel }) // SVC-OPS-1229 แพ็ก 1 แสดงครั้งเดียว
     if (result.ok) setStatus(result.message ?? 'Core ดำเนินการแล้ว')
     else setError(result.message ?? 'Core ยังไม่ดำเนินการ')
     await refreshAfter(draft.id)
+  }
+
+  // SVC-OPS-1229 แพ็ก 1 ส่งร่างเดิมให้ผู้อนุมัติอีกครั้ง (คีย์เดิม Core คืนสถานะเดิม)
+  async function resendForApproval(draft: Draft) {
+    setStatus('')
+    const result = await post<{ draft: Draft, approvalRequest: ApprovalRequest }>(`/provision/drafts/${draft.id}/request-approval`, {})
+    if (!result) return
+    if (result.approvalRequest.sent) setStatus(result.approvalRequest.message)
+    else setError(result.approvalRequest.message)
+    await openDraft(draft.id)
   }
 
   async function cancelDraft(draft: Draft, body: Record<string, unknown>) {
@@ -385,7 +460,7 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
     <div className="callout legacy-note"><Icon name="info" />
       <div>
         <strong>Super User คือผู้ดูแลสูงสุดของบริษัท จัดบทบาทและสิทธิ์ของทุกคนในบริษัทได้</strong>
-        <p>บริษัทใหม่มี Super User คนแรกตั้งแต่สร้าง การแต่งตั้งหรือถอน Super User ทุกรายการต้องมีผู้อนุมัติที่ลงทะเบียนไว้ใน Core อนุมัติที่ Core (คอนโซลนี้ไม่มีปุ่มอนุมัติ)</p>
+        <p>สร้างบริษัท แต่งตั้ง หรือถอน Super User ทุกรายการต้องมีผู้อนุมัติคนที่สองอนุมัติในหน้าอนุมัติของ Core ด้วยบัญชีของตัวเอง (คอนโซลนี้ไม่มีปุ่มอนุมัติ) ลูกค้าที่ยังไม่มีบัญชีได้ลิงก์เชิญใช้ครั้งเดียวไปตั้งรหัสผ่านเอง</p>
       </div>
     </div>
 
@@ -445,7 +520,10 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
         <div className="actions wrap">
           <button className="btn primary" disabled={busy} onClick={() => { setDialogError(''); setDialog({ kind: 'super', action: 'assign', detail }) }}><Icon name="plus" size={16} />แต่งตั้ง Super User</button>
           <button className="btn danger-outline" disabled={busy || detail.rbacMode !== 'rbac'} title={detail.rbacMode !== 'rbac' ? unreadableRights : undefined} onClick={() => { setDialogError(''); setDialog({ kind: 'super', action: 'revoke', detail }) }}>ถอน Super User</button>
+          {/* SVC-OPS-1229 แพ็ก 1 บริษัทที่ยังไม่มี Super User (ลูกค้ายังไม่ตอบรับคำเชิญ) ออกลิงก์ใหม่ได้ ต้องอนุมัติ */}
+          {detail.activeSuperUserCount === 0 && <button className="btn" disabled={busy} onClick={() => { setDialogError(''); setDialog({ kind: 'reissue', detail }) }}><Icon name="send" size={16} />ออกลิงก์เชิญ Super User ใหม่</button>}
         </div>
+        {detail.activeSuperUserCount === 0 && <p className="hint">บริษัทนี้ยังไม่มี Super User (ลูกค้ายังไม่ได้ตอบรับคำเชิญ) ถ้าลิงก์เดิมหายหรือหมดอายุ ออกลิงก์ใหม่ได้ ลิงก์เดิมจะใช้ไม่ได้ทันที</p>}
 
         <h3 className="section-title">คำขอของบริษัทนี้</h3>
         {detail.drafts.length ? <ul className="rows draft-rows">{detail.drafts.map((row) => <li key={row.id}>
@@ -502,7 +580,12 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
             ...(draft.lastErrorCode ? [['ผลล่าสุด', codeText(draft.lastErrorCode)], ['เลขอ้างอิงคำขอ', <span className="code">{draft.coreRequestId ?? draft.id}</span>]] as [string, ReactNode][] : []),
           ]} />
         </details>
-        {['drafted', 'approved'].includes(draft.status) && <Handoff draft={draft} handoff={handoff} target={links?.target} />}
+        {['drafted', 'approved'].includes(draft.status) && <ApproverSteps portal={portal} draft={draft} busy={busy || disabled} onResend={() => void resendForApproval(draft)} />}
+        {/* ทางสำรอง (เครื่องมืออนุมัติแบบคำสั่งของ Core) เฉพาะผู้รับที่มีบัญชีแล้ว ร่างแบบเชิญไม่มีทางนี้ */}
+        {['drafted', 'approved'].includes(draft.status) && handoff !== null && <details className="fold">
+          <summary>ทางสำรอง: รายละเอียดสำหรับเครื่องมืออนุมัติแบบคำสั่งของ Core</summary>
+          <Handoff draft={draft} handoff={handoff} target={links?.target} />
+        </details>}
         <div className="actions wrap">
           {/* UI-RBAC #7 ยังเป็นร่าง: ปุ่มหลักคือตรวจสถานะอนุมัติ ปุ่มส่งลดน้ำหนักจนกว่าจะอนุมัติแล้ว/ผลไม่ชัดเจน (Core ปฏิเสธถ้ายังไม่อนุมัติ) */}
           {['drafted', 'approved'].includes(draft.status) && <button className={draft.status === 'drafted' ? 'btn primary' : 'btn'} disabled={busy || disabled} onClick={() => void check(draft)}><Icon name="refresh" size={16} />ตรวจสถานะอนุมัติที่ Core</button>}
@@ -514,6 +597,8 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
           {['drafted', 'approved'].includes(draft.status) && !draft.maybeSent && <button className="btn danger-outline" disabled={busy} onClick={() => { setDialogError(''); setDialog({ kind: 'cancel', draft }) }}>ยกเลิกร่าง</button>}
         </div>
         {draft.status === 'drafted' && <p className="hint">ส่งไป Core ได้เมื่อผู้อนุมัติอนุมัติแล้ว กด “ตรวจสถานะอนุมัติที่ Core” ก่อน</p>}
+        {draft.status === 'executed' && (draft.operation === 'reissue_super_user_invite' || typeof draft.result?.firstSuperUserUsername === 'string') && <p className="hint">
+          ลิงก์เชิญแสดงครั้งเดียวตอนส่งสำเร็จ ระบบไม่เก็บไว้ ถ้าลิงก์หายหรือหมดอายุ ไปที่แท็บ “บริษัท” แล้วกด “ออกลิงก์เชิญ Super User ใหม่”</p>}
         <h3 className="section-title">ไทม์ไลน์ของคำขอนี้</h3>
         {draftTimeline ? <Timeline rows={draftTimeline} /> : <Skeleton rows={3} />}
       </section> : <section className="panel detail"><EmptyState icon="shield" title="เลือกร่างคำขอ" hint="ดูสถานะ ร่าง → อนุมัติที่ Core → Core ดำเนินการ และส่งไป Core ได้ที่นี่" /></section>}
@@ -524,7 +609,9 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
       {audit ? <Timeline rows={audit} showDraft /> : <Skeleton rows={5} />}
     </section>}
 
-    {dialog && <ProvisionDialog key={dialog.kind === 'super' ? dialog.detail.tenant.tenantId : dialog.kind === 'create' ? 'create' : dialog.draft.id}
+    {invitation && <InvitationOnce invitation={invitation} onClose={() => setInvitation(undefined)} />}
+
+    {dialog && <ProvisionDialog key={dialog.kind === 'super' || dialog.kind === 'reissue' ? `${dialog.kind}-${dialog.detail.tenant.tenantId}` : dialog.kind === 'create' ? 'create' : dialog.draft.id}
       dialog={dialog} busy={busy} error={dialogError} onClose={() => { setDialog(undefined); setDialogError('') }} onSessionEnd={onSessionEnd}
       onCreate={(body) => void createDraft(body)} onSubmit={(d, body) => void submitDraft(d, body)} onCancel={(d, body) => void cancelDraft(d, body)}
       onRetarget={(d, body) => void retargetDraft(d, body)} />}
@@ -545,20 +632,31 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
 }) {
   // RBAC-404 ผู้ใช้ที่เลือกจากรายชื่อสมาชิก (ไม่พิมพ์ UUID) ตัวที่แสดงในกล่อง "ผู้ที่เลือก" คือตัวที่ส่งจริง
   const [target, setTarget] = useState<Member>()
+  const [invite, setInvite] = useState(true) // SVC-OPS-1229 แพ็ก 1 ค่าตั้งต้น: ลูกค้ายังไม่มีบัญชี (ส่งลิงก์เชิญ)
   useRestoreFocus() // UIFIX2 S-M5 ปิดกล่องแล้วคืนโฟกัสให้ปุ่มที่เปิด
   const danger = dialog.kind === 'cancel' || (dialog.kind === 'super' && dialog.action === 'revoke')
   const title = dialog.kind === 'create' ? 'สร้างร่าง: บริษัทใหม่ + Super User คนแรก'
+    : dialog.kind === 'reissue' ? 'สร้างร่าง: ออกลิงก์เชิญ Super User คนแรกใหม่'
     : dialog.kind === 'super' ? (dialog.action === 'assign' ? 'สร้างร่าง: แต่งตั้ง Super User' : 'สร้างร่าง: ถอน Super User')
       : dialog.kind === 'retarget' ? 'เปลี่ยนผู้ใช้เป้าหมาย (ต้องอนุมัติใหม่)'
         : dialog.kind === 'submit' ? (dialog.draft.status === 'unconfirmed' ? 'ลองส่งซ้ำไป Core' : 'ส่งไป Core') : 'ยกเลิกร่างคำขอ'
-  const context = dialog.kind === 'create' ? 'บริษัทใหม่' : dialog.kind === 'super' ? dialog.detail.tenant.companyName : dialog.draft.tenantLabel
+  const context = dialog.kind === 'create' ? 'บริษัทใหม่' : dialog.kind === 'super' || dialog.kind === 'reissue' ? dialog.detail.tenant.companyName : dialog.draft.tenantLabel
   const action = dialog.kind === 'submit' ? 'ส่งไป Core' : dialog.kind === 'cancel' ? 'ยกเลิกร่าง' : dialog.kind === 'retarget' ? 'ยกเลิกร่างนี้และสร้างร่างใหม่' : 'สร้างร่างคำขอ'
   const icon: keyof typeof icons = danger ? 'alert' : dialog.kind === 'submit' ? 'send' : 'check'
   const picking = dialog.kind === 'super' || dialog.kind === 'retarget'
 
   function submit(event: FormEvent<HTMLFormElement>) {
     const values = formValues(event)
-    if (dialog.kind === 'create') onCreate({ operation: 'create_tenant', ...values })
+    if (dialog.kind === 'create') {
+      // SVC-OPS-1229 แพ็ก 1 เลือกอย่างใดอย่างหนึ่ง: เชิญลูกค้าที่ยังไม่มีบัญชี หรือบัญชี Core ที่มีอยู่แล้ว
+      const { firstSuperUserUsername, firstSuperUserDisplayName, initialSuperUserId, recipientKind: _kind, ...rest } = values
+      onCreate({
+        operation: 'create_tenant', ...rest,
+        ...(invite ? { firstSuperUser: { username: firstSuperUserUsername, displayName: firstSuperUserDisplayName } } : { initialSuperUserId }),
+      })
+    } else if (dialog.kind === 'reissue') {
+      onCreate({ operation: 'reissue_super_user_invite', tenantId: dialog.detail.tenant.tenantId, confirmationRef: values.confirmationRef, reason: values.reason })
+    }
     else if (dialog.kind === 'super') {
       if (!target) return
       onCreate({
@@ -583,14 +681,31 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
       </div>
 
       {dialog.kind === 'create' && <>
-        <div className="callout"><Icon name="info" /><span>บริษัทใหม่ไม่มีสิทธิ์โมดูลเสริมตั้งต้น ต้องมีผู้อนุมัติที่ลงทะเบียนไว้ใน Core อนุมัติก่อนจึงสร้างได้</span></div>
+        <div className="callout"><Icon name="info" /><span>บริษัทใหม่ไม่มีสิทธิ์โมดูลเสริมตั้งต้น ต้องมีผู้อนุมัติคนที่สองอนุมัติในหน้าอนุมัติของ Core ก่อนจึงสร้างได้</span></div>
         <label><span>ชื่อบริษัท <span className="req">(จำเป็น)</span></span><input name="companyName" required maxLength={200} /></label>
         <div className="field-row">
           <label>เลขประจำตัวผู้เสียภาษี<input name="taxId" inputMode="numeric" pattern="\d{13}" maxLength={13} title="ตัวเลข 13 หลัก" /><span className="hint">ไม่บังคับ · 13 หลัก</span></label>
           <label>อัตรา VAT (%)<input name="vatRate" required defaultValue="7" inputMode="decimal" pattern="\d{1,3}(\.\d{1,2})?" title="0–100 ทศนิยมไม่เกินสองตำแหน่ง" /></label>
         </div>
-        <label><span>บัญชี Core ของ Super User คนแรก <span className="req">(จำเป็น)</span></span><input name="initialSuperUserId" required pattern={uuidPattern} placeholder="UUID ของบัญชี Core ที่ยืนยันแล้ว" title="UUID" />
-          <span className="hint">บริษัทใหม่ยังไม่มีรายชื่อสมาชิกให้เลือก และคอนโซลค้นบัญชีลูกค้าทั้งแพลตฟอร์มไม่ได้ ใช้รหัสบัญชีที่เจ้าของบริษัทยืนยันมาเป็นลายลักษณ์อักษร</span></label>
+        <fieldset className="choice">
+          <legend>Super User คนแรก</legend>
+          <label className="check"><input type="radio" name="recipientKind" checked={invite} onChange={() => setInvite(true)} /><span>ลูกค้ายังไม่มีบัญชี · ส่งลิงก์เชิญให้ตั้งรหัสผ่านเอง</span></label>
+          <label className="check"><input type="radio" name="recipientKind" checked={!invite} onChange={() => setInvite(false)} /><span>ลูกค้ามีบัญชี Core อยู่แล้ว</span></label>
+        </fieldset>
+        {invite ? <>
+          <div className="field-row">
+            <label><span>ชื่อผู้ใช้ของลูกค้า <span className="req">(จำเป็น)</span></span><input name="firstSuperUserUsername" required maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9._\/\-]{0,31}" autoComplete="off" spellCheck={false} title="ตัวอักษรอังกฤษหรือตัวเลข ยาวไม่เกิน 32 ตัว" />
+              <span className="hint">ชื่อที่ยังไม่มีใครใช้ ลูกค้าต้องพิมพ์ชื่อนี้ตอนเปิดลิงก์</span></label>
+            <label><span>ชื่อที่แสดงของลูกค้า <span className="req">(จำเป็น)</span></span><input name="firstSuperUserDisplayName" required maxLength={200} /></label>
+          </div>
+          <p className="hint">หลังผู้อนุมัติอนุมัติและส่งไป Core สำเร็จ ระบบแสดงลิงก์เชิญใช้ครั้งเดียวให้คัดลอกส่งลูกค้าเอง (ไม่ส่งอีเมล ไม่เก็บลิงก์)</p>
+        </> : <label><span>บัญชี Core ของ Super User คนแรก <span className="req">(จำเป็น)</span></span><input name="initialSuperUserId" required pattern={uuidPattern} placeholder="UUID ของบัญชี Core ที่ยืนยันแล้ว" title="UUID" />
+          <span className="hint">ใช้รหัสบัญชีที่เจ้าของบริษัทยืนยันมาเป็นลายลักษณ์อักษร</span></label>}
+      </>}
+
+      {dialog.kind === 'reissue' && <>
+        <div className="callout warn"><Icon name="alert" /><span>ลิงก์เชิญเดิมของบริษัทนี้จะใช้ไม่ได้ทันทีเมื่อออกลิงก์ใหม่ ต้องมีผู้อนุมัติคนที่สองอนุมัติในหน้าอนุมัติของ Core ก่อน</span></div>
+        <Facts items={[['Super User ที่ใช้งานได้', `${dialog.detail.activeSuperUserCount} คน`]]} />
       </>}
 
       {dialog.kind === 'super' && <>
@@ -611,11 +726,11 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
           current={String(dialog.draft.summary.userId)} value={target} onChange={setTarget} onSessionEnd={onSessionEnd} />
       </>}
 
-      {(dialog.kind === 'create' || picking) && <>
+      {(dialog.kind === 'create' || dialog.kind === 'reissue' || picking) && <>
         <label><span>รหัสอ้างอิงหลักฐานยืนยัน <span className="req">(จำเป็น)</span></span><input name="confirmationRef" required pattern={uuidPattern} placeholder="UUID จากทะเบียนอนุมัติของ Core" title="UUID" />
           <span className="hint">{dialog.kind === 'retarget' ? 'หลักฐานต้องระบุผู้ใช้คนใหม่ ห้ามใช้รหัสของร่างเดิม' : 'อ้างหลักฐานจากเจ้าของบริษัทลูกค้า ไม่ใส่ข้อมูลอ่อนไหวในช่องเหตุผล'}</span></label>
         <Reason hint="เหตุผลทางธุรกิจ (ไม่ใส่ข้อมูลอ่อนไหว ใช้รหัสอ้างอิงแทน)" />
-        <p className="hint">ขั้นนี้สร้างเพียงร่างและยังไม่ส่งอะไรไป Core ระบบสร้างรหัสอ้างอิงการอนุมัติและคีย์กันส่งซ้ำใหม่ให้ แล้วคุณส่งรายละเอียดให้ผู้อนุมัติ</p>
+        <p className="hint">ขั้นนี้สร้างร่างและส่งสรุปให้ผู้อนุมัติในหน้าอนุมัติของ Core ทันที ยังไม่มีอะไรเปลี่ยนในบริษัทจนกว่าผู้อนุมัติอนุมัติและคุณกดส่งไป Core</p>
       </>}
 
       {dialog.kind === 'submit' && <>

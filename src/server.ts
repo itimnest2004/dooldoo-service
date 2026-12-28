@@ -13,6 +13,8 @@ import { adminGet, adminPost, requireActiveStaff, staffList } from './admin.ts'
 import { endStaffSupport, supportGet, supportPost } from './support.ts'
 import { consoleGet, consolePost } from './console.ts'
 import { helpdeskBodyLimit, helpdeskGet, helpdeskPost } from './helpdesk.ts' // Lead Lock 24 ธ.ค. HELP-CONTACT
+import { opsGet } from './ops.ts' // SVC-OPS-1229 แพ็ก 3 สถานะระบบ/ค้นข้อผิดพลาด (อ่านอย่างเดียว ไม่มีเส้นทาง POST)
+import { healthGet } from './health.ts' // SVC-OPS-1229 แพ็ก 4 ความพร้อม/สุขภาพข้อมูลรายบริษัท (อ่านอย่างเดียว ไม่มีเส้นทาง POST)
 import { bangkokTime, exportAuditCsv } from './report-export.ts'
 
 type Options = { origin: string, setupToken?: string, core?: CoreLink }
@@ -112,6 +114,18 @@ export function createService(db: Database, { origin, setupToken, core = { missi
         // Lead Lock 24 ธ.ค. HELP-CONTACT เรื่องที่ลูกค้าแจ้ง/ช่องทางติดต่อ (src/helpdesk.ts ตรวจสิทธิ์ และ Core ตรวจซ้ำ)
         if (path.startsWith('/api/helpdesk/')) {
           const found = await helpdeskGet({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, url.searchParams)
+          if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+          return send(res, found)
+        }
+        // SVC-OPS-1229 แพ็ก 3 สถานะระบบและข้อผิดพลาดของระบบ (src/ops.ts ตรวจสิทธิ์ และ Core ตรวจซ้ำ)
+        if (path.startsWith('/api/ops/')) {
+          const found = await opsGet({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, url.searchParams)
+          if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+          return send(res, found)
+        }
+        // SVC-OPS-1229 แพ็ก 4 ความพร้อม/สุขภาพข้อมูลรายบริษัท (src/health.ts ตรวจสิทธิ์ และ Core ตรวจซ้ำ)
+        if (path.startsWith('/api/health/')) {
+          const found = await healthGet({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, url.searchParams)
           if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
           return send(res, found)
         }

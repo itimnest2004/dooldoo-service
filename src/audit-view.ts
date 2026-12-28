@@ -31,6 +31,10 @@ const codeTexts: Record<string, string> = {
   TICKET_CLOSED: 'เรื่องนี้ปิดแล้ว',
   STAFF_SESSION_INVALID: 'การเข้าสู่ระบบของเจ้าหน้าที่ใช้ไม่ได้แล้ว',
   PASSWORD_CHANGE_REQUIRED: 'เจ้าหน้าที่ต้องเปลี่ยนรหัสผ่านก่อน',
+  // SVC-OPS-1229 แพ็ก 2
+  UNKNOWN_RESULT: 'ไม่ทราบผลจาก Core (ไม่มีลิงก์ให้ใช้ ต้องขอใหม่)',
+  ALREADY_USED: 'คำขอนี้ใช้ไปแล้ว',
+  REQUEST_EXPIRED: 'คำขอหมดเวลาดำเนินการแล้ว',
 }
 export const auditCodeText = (code: unknown) =>
   typeof code === 'string' && codeTexts[code] && !internalTerms.test(codeTexts[code]) ? codeTexts[code] : 'ไม่สำเร็จ'
@@ -68,6 +72,11 @@ const factRules: [key: string, label: string, format: (value: unknown) => string
   // SVC-P2 ส่งออกรายงาน
   ['report', 'รายงาน', (v) => typeof v === 'string' ? reports[v] ?? null : null],
   ['rows', 'จำนวนแถวที่ส่งออก', count],
+  // SVC-OPS-1229 แพ็ก 2 ลิงก์ตั้งรหัสผ่านใหม่ (ไม่มีลิงก์ในบันทึก)
+  ['superUser', 'ผู้ใช้เป็น Super User', yes],
+  ['twoPerson', 'อนุมัติสองคน', yes],
+  ['replacedLiveLink', 'ลิงก์เดิมที่ยังใช้ได้ถูกยกเลิก', yes],
+  ['expiresAt', 'ลิงก์หมดอายุ', (v) => typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? new Date(v).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }) : null],
 ]
 
 // detail ที่หน้าจอใช้สรุปบรรทัดเดียว (detailSummary ใน ui/src/admin.tsx) เท่านั้น
@@ -75,7 +84,7 @@ const factRules: [key: string, label: string, format: (value: unknown) => string
 //   รหัส (module/operation/kind/after) ที่ไม่อยู่ในชุดที่แปลได้ = null หน้าจอแสดงป้ายกลาง ไม่ส่งรหัสดิบ
 //   ข้อความอิสระ (note/reason) ตัดอักขระควบคุม ยาวไม่เกิน 500 และปิดคำศัพท์ภายใน/รหัสงานด้วย "…" (กฎเดียวกับค่าอื่นใน audit)
 const knownModules = new Set<string>([...Object.keys(addons), ...Object.keys(modules)])
-const knownOperations = new Set(['create_tenant', 'assign_super_user', 'revoke_super_user'])
+const knownOperations = new Set(['create_tenant', 'assign_super_user', 'revoke_super_user', 'reissue_super_user_invite']) // SVC-OPS-1229 แพ็ก 1 เพิ่มร่างออกลิงก์เชิญใหม่
 const knownNoteKinds = new Set(['call', 'email', 'chat', 'meeting', 'note'])
 const knownPermissions = new Set<string>(staffPermissions)
 // รหัสงานรูปแบบ ABC-123 / FIX2-1224-B / CON-SUPPORT (ยกเว้นเลขเรื่อง HD-000123 ที่ผู้ใช้เห็นอยู่แล้ว)

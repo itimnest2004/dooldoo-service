@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type Server } from 'node:https'
 import type { AddressInfo } from 'node:net'
@@ -17,7 +17,10 @@ const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]
 const keys = {
   create: ['companyName', 'taxId', 'vatRate', 'initialSuperUserId', 'confirmationRef', 'reason', 'approvalId'],
   superUser: ['action', 'userId', 'expectedRbacRevision', 'confirmationRef', 'reason', 'approvalId'],
+  // SVC-OPS-1229 แพ็ก 1 ออกลิงก์เชิญ Super User คนแรกใหม่
+  reissue: ['confirmationRef', 'reason', 'approvalId'],
 }
+const createOptional = ['taxId', 'initialSuperUserId', 'firstSuperUser']
 
 export async function startCoreStub(tls: { key: string, cert: string, ca: string }, validSession: (token: string) => boolean) {
   const tenants = new Map<string, Tenant>()
@@ -26,6 +29,9 @@ export async function startCoreStub(tls: { key: string, cert: string, ca: string
   // RBAC-204 รายชื่อผู้ใช้ต่อบริษัท (เทสต์ใส่ฟิลด์เกินสัญญาได้ เพื่อพิสูจน์ allowlist ฝั่ง Service)
   const members = new Map<string, { rbacMode: string, items: Record<string, unknown>[] }>()
   const seen: SeenRequest[] = []
+  // SVC-OPS-1229 แพ็ก 1 คำขอที่ส่งให้ผู้อนุมัติ (approvalId → คีย์/ร่าง) และรหัสเชิญที่ออก (เทสต์ตรวจว่า Service ไม่เก็บ/ไม่ log)
+  const approvalRequests = new Map<string, { key: string, body: Record<string, unknown> }>()
+  const issuedInvites: string[] = []
   const control = { dropNextResponse: false, failNext: 0, delayMs: 0, approvalEndpoint: true }
 
   // RBAC-19 ไม่มีโหมด legacy แล้ว ทุกบริษัทเป็น RBAC
@@ -111,14 +117,33 @@ export async function startCoreStub(tls: { key: string, cert: string, ca: string
     if (tooLarge) return fail(res, 413, 'BODY_TOO_LARGE', 'ข้อมูลใหญ่เกินไป')
     const key = req.headers['idempotency-key']
     if (typeof key !== 'string' || !uuidV4.test(key)) return fail(res, 400, 'INVALID_REQUEST', 'Idempotency-Key ไม่ถูกต้อง')
+    // SVC-OPS-1229 แพ็ก 1 ส่งร่างให้ผู้อนุมัติ: ลงทะเบียนเป็น pending (ผู้อนุมัติจริงอยู่ในหน้าอนุมัติของ Core) ส่งซ้ำร่างเดิม = 200 ผลเดิม
+    if (path === '/approval-requests') {
+      const wrapper = parsed as Record<string, unknown> | undefined
+      const request = wrapper?.request as Record<string, unknown> | undefined
+      if (!wrapper || !['create', 'super-user', 'invite-reissue'].includes(String(wrapper.target)) || !request || typeof request.approvalId !== 'string') {
+        return fail(res, 400, 'INVALID_REQUEST', 'ข้อมูลไม่ครบ')
+      }
+      const earlier = approvalRequests.get(request.approvalId)
+      if (earlier) {
+        return earlier.key === key && JSON.stringify(earlier.body) === JSON.stringify(wrapper)
+          ? reply(res, 200, { approvalId: request.approvalId, status: 'pending', replay: true, requestId: randomUUID() })
+          : fail(res, 409, 'IDEMPOTENCY_CONFLICT', 'คีย์ขัดกับข้อมูลเดิม')
+      }
+      approvalRequests.set(request.approvalId, { key, body: wrapper })
+      if (!approvals.has(request.approvalId)) approvals.set(request.approvalId, { status: 'pending' })
+      return reply(res, 201, { approvalId: request.approvalId, status: 'pending', expiresAt: new Date(Date.now() + 86_400_000).toISOString(), requestId: randomUUID() })
+    }
     const create = path === '/tenant-provisions'
     const change = /^\/tenants\/([0-9a-f-]{36})\/super-users$/.exec(path)
-    if (!create && !change) return fail(res, 404, 'NOT_FOUND', 'ไม่พบเส้นทาง')
+    const reissue = /^\/tenants\/([0-9a-f-]{36})\/first-super-user-invitations$/.exec(path)
+    if (!create && !change && !reissue) return fail(res, 404, 'NOT_FOUND', 'ไม่พบเส้นทาง')
     const body = parsed as Record<string, unknown> | undefined
-    const allowed = create ? keys.create : keys.superUser
+    const allowed = create ? [...keys.create, 'firstSuperUser'] : reissue ? keys.reissue : keys.superUser
     if (!body || typeof body !== 'object' || Object.keys(body).some((k) => !allowed.includes(k))) return fail(res, 400, 'INVALID_REQUEST', 'ฟิลด์ไม่ถูกต้อง')
-    const required = allowed.filter((k) => k !== 'taxId')
+    const required = allowed.filter((k) => !createOptional.includes(k))
     if (required.some((k) => body[k] === undefined)) return fail(res, 400, 'INVALID_REQUEST', 'ข้อมูลไม่ครบ')
+    if (create && (body.initialSuperUserId === undefined) === (body.firstSuperUser === undefined)) return fail(res, 400, 'INVALID_REQUEST', 'ระบุผู้รับอย่างใดอย่างหนึ่ง')
 
     const digest = createHash('sha256').update(path + JSON.stringify(Object.keys(body).sort().map((k) => [k, body[k]]))).digest('hex')
     const earlier = ledger.get(`${peer}:${key}`)
@@ -132,11 +157,29 @@ export async function startCoreStub(tls: { key: string, cert: string, ca: string
 
     let status = 200
     let result: Record<string, unknown>
-    if (create) {
+    let once: Record<string, unknown> | undefined
+    const invitation = (username: unknown) => {
+      const token = randomBytes(32).toString('hex')
+      issuedInvites.push(token)
+      once = { invitationToken: token }
+      return { username, invitationExpiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString() }
+    }
+    if (create && body.firstSuperUser) {
+      const first = body.firstSuperUser as Record<string, unknown>
+      const tenant = addTenant(String(body.companyName), 'rbac', 0)
+      tenant.rbacRevision = 1
+      status = 201
+      result = { tenantId: tenant.tenantId, tenantCode: tenant.tenantCode, companyId: randomUUID(), initialSuperUserId: null, rbacRevision: 1, firstSuperUser: invitation(first.username) }
+    } else if (create) {
       const tenant = addTenant(String(body.companyName), 'rbac', 1)
       tenant.rbacRevision = 1
       status = 201
       result = { tenantId: tenant.tenantId, tenantCode: tenant.tenantCode, companyId: randomUUID(), initialSuperUserId: body.initialSuperUserId, rbacRevision: 1 }
+    } else if (reissue) {
+      const tenant = tenants.get(reissue[1])
+      if (!tenant) return fail(res, 404, 'NOT_FOUND', 'ไม่พบบริษัท')
+      if (tenant.activeSuperUserCount > 0) return fail(res, 409, 'STATE_CONFLICT', 'บริษัทนี้มี Super User แล้ว')
+      result = { tenantId: tenant.tenantId, firstSuperUser: invitation('customer') }
     } else {
       const tenant = tenants.get(change![1])
       if (!tenant) return fail(res, 404, 'NOT_FOUND', 'ไม่พบบริษัท')
@@ -156,14 +199,15 @@ export async function startCoreStub(tls: { key: string, cert: string, ca: string
       return
     }
     if (control.delayMs) await new Promise((resolve) => setTimeout(resolve, control.delayMs))
-    reply(res, status, result)
+    // รหัสเชิญไปกับคำตอบนี้ครั้งเดียว ไม่อยู่ใน ledger (ส่งซ้ำไม่ได้รหัส) แบบเดียวกับ Core
+    reply(res, status, once ? { ...result, ...once } : result)
   }
 
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const port = (server.address() as AddressInfo).port
   return {
-    url: `https://127.0.0.1:${port}`, port, tenants, approvals, ledger, seen, control, addTenant, members,
+    url: `https://127.0.0.1:${port}`, port, tenants, approvals, ledger, seen, control, addTenant, members, approvalRequests, issuedInvites,
     // จำลองเครื่องมืออนุมัติของ Core (ไม่ใช่ส่วนของ Service): ผู้อนุมัติต้องไม่ใช่ผู้ขอ
     approve(approvalId: string, approver: string, requester: string) {
       if (approver === requester) throw new Error('ผู้ขอและผู้อนุมัติต้องเป็นคนละคน')

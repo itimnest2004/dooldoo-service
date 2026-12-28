@@ -290,3 +290,54 @@ ALTER TABLE dooldoo_service.admin_request ADD COLUMN IF NOT EXISTS core_not_afte
 ALTER TABLE dooldoo_service.admin_request ADD COLUMN IF NOT EXISTS last_checked_at timestamptz;
 ALTER TABLE dooldoo_service.admin_request ADD COLUMN IF NOT EXISTS late_final boolean NOT NULL DEFAULT false;
 ALTER TABLE dooldoo_service.support_request ADD COLUMN IF NOT EXISTS start_enforced boolean NOT NULL DEFAULT false;
+
+-- SVC-OPS-1229 แพ็ก 1 รันซ้ำได้ ฐานใหม่และฐานเดิมได้ผลเดียวกัน
+--   reissue_super_user_invite = ร่างออกลิงก์เชิญ Super User คนแรกใหม่ (ลิงก์เดิมหาย/หมดอายุ) ต้องผ่านผู้อนุมัติในหน้าอนุมัติของ Core เหมือนร่างอื่น
+--   ลิงก์/รหัสเชิญไม่เก็บในตารางใดของ Service (แสดงครั้งเดียวในคำตอบของการส่ง)
+DO $$
+DECLARE c record;
+BEGIN
+  FOR c IN SELECT conname FROM pg_constraint WHERE conrelid = 'dooldoo_service.provision_draft'::regclass AND contype = 'c'
+             AND pg_get_constraintdef(oid) LIKE '%create_tenant%' AND pg_get_constraintdef(oid) NOT LIKE '%reissue_super_user_invite%' LOOP
+    EXECUTE format('ALTER TABLE dooldoo_service.provision_draft DROP CONSTRAINT %I', c.conname);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'dooldoo_service.provision_draft'::regclass AND conname = 'provision_draft_operation_check') THEN
+    ALTER TABLE dooldoo_service.provision_draft ADD CONSTRAINT provision_draft_operation_check
+      CHECK (operation IN ('create_tenant', 'assign_super_user', 'revoke_super_user', 'reissue_super_user_invite'));
+  END IF;
+END
+$$;
+
+-- SVC-OPS-1229 แพ็ก 2 รันซ้ำได้ ฐานใหม่และฐานเดิมได้ผลเดียวกัน
+--   user_password_reset = คำขอลิงก์ตั้งรหัสผ่านใหม่ของผู้ใช้ที่เป็น Super User ต้องมีผู้อนุมัติ customer_approver คนละคน (กลไกสองคนเดิม)
+--   user_id/user_label = ผู้ใช้เป้าหมาย · tenant_* = บริษัทหนึ่งที่ผู้ใช้เป็น Super User (แสดงในกล่องรออนุมัติ)
+--   ลิงก์/รหัสไม่เก็บในตารางใดของ Service (แสดงครั้งเดียวในคำตอบของการอนุมัติ)
+--   คำขอค้างของบริษัท (ระงับ/เปิด) นับเฉพาะชนิดบริษัท · คำขอลิงก์ค้างได้ผู้ใช้ละหนึ่ง
+ALTER TABLE dooldoo_service.admin_request ADD COLUMN IF NOT EXISTS user_id uuid;
+ALTER TABLE dooldoo_service.admin_request ADD COLUMN IF NOT EXISTS user_label text;
+DO $$
+DECLARE c record;
+BEGIN
+  FOR c IN SELECT conname FROM pg_constraint WHERE conrelid = 'dooldoo_service.admin_request'::regclass AND contype = 'c'
+             AND pg_get_constraintdef(oid) LIKE '%tenant_suspend%' AND pg_get_constraintdef(oid) NOT LIKE '%user_password_reset%' LOOP
+    EXECUTE format('ALTER TABLE dooldoo_service.admin_request DROP CONSTRAINT %I', c.conname);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'dooldoo_service.admin_request'::regclass AND conname = 'admin_request_kind_check') THEN
+    ALTER TABLE dooldoo_service.admin_request ADD CONSTRAINT admin_request_kind_check
+      CHECK (kind IN ('tenant_suspend', 'tenant_resume', 'user_password_reset'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'dooldoo_service.admin_request'::regclass AND conname = 'admin_request_user_target') THEN
+    ALTER TABLE dooldoo_service.admin_request ADD CONSTRAINT admin_request_user_target
+      CHECK ((kind = 'user_password_reset') = (user_id IS NOT NULL)
+        AND (user_label IS NULL OR length(user_label) BETWEEN 1 AND 200));
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'dooldoo_service' AND indexname = 'service_admin_request_one_open'
+             AND indexdef NOT LIKE '%tenant_suspend%') THEN
+    DROP INDEX dooldoo_service.service_admin_request_one_open;
+  END IF;
+END
+$$;
+CREATE UNIQUE INDEX IF NOT EXISTS service_admin_request_one_open ON dooldoo_service.admin_request (tenant_id)
+  WHERE status IN ('pending', 'approving', 'verifying') AND kind IN ('tenant_suspend', 'tenant_resume');
+CREATE UNIQUE INDEX IF NOT EXISTS service_admin_request_user_open ON dooldoo_service.admin_request (user_id)
+  WHERE status IN ('pending', 'approving', 'verifying') AND kind = 'user_password_reset';

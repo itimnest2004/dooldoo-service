@@ -8,6 +8,7 @@ export const actionLabels: Record<string, string> = {
   staff_permissions: 'แก้สิทธิ์เจ้าหน้าที่', reset_password: 'รีเซ็ตรหัสผ่าน', change_password: 'เปลี่ยนรหัสผ่าน',
   draft_created: 'สร้างร่าง', submit: 'ส่งไป Core', retry: 'ส่งซ้ำไป Core', result: 'ผลจาก Core', executed: 'Core ดำเนินการแล้ว',
   stale_result: 'ผลของรอบเก่า', approval_checked: 'ตรวจสถานะอนุมัติ', cancelled: 'ยกเลิกร่าง', superseded: 'เปลี่ยนผู้ใช้เป้าหมาย', expired: 'ร่างหมดอายุ',
+  approval_requested: 'ส่งให้ผู้อนุมัติในหน้าอนุมัติของ Core', // SVC-OPS-1229 แพ็ก 1
   // CON-SUPPORT / SVC-REDESIGN
   'support.request': 'ขอเข้าช่วยเหลือ', 'support.approve': 'อนุมัติเข้าช่วยเหลือฉุกเฉิน', 'support.reject': 'ปฏิเสธเข้าช่วยเหลือ',
   'support.cancel': 'ยกเลิกคำขอเข้าช่วยเหลือ', 'support.enter': 'เข้าช่วยเหลือบริษัท', 'support.exit': 'ยุติการเข้าช่วยเหลือ', 'support.launch_failed': 'เข้าช่วยเหลือไม่สำเร็จ',
@@ -31,4 +32,16 @@ export const actionLabels: Record<string, string> = {
   'helpdesk.contact': 'แก้ช่องทางติดต่อที่ลูกค้าเห็น',
   // SVC-P2
   'report.export': 'ส่งออกรายงาน',
+  // SVC-OPS-1229 แพ็ก 3
+  'ops.error_search': 'ค้นข้อผิดพลาดของระบบ',
+  // SVC-OPS-1229 แพ็ก 4
+  'health.check': 'ตรวจความพร้อมและข้อมูลบริษัท', 'health.check_denied': 'ตรวจความพร้อมและข้อมูลบริษัทถูกปฏิเสธ',
+  'health.check_failed': 'ตรวจความพร้อมและข้อมูลบริษัทไม่สำเร็จ',
+  // SVC-OPS-1229 แพ็ก 2 ลิงก์ตั้งรหัสผ่านใหม่ของผู้ใช้ลูกค้า (บันทึกไม่มีลิงก์)
+  'user.password_reset_link': 'ออกลิงก์ตั้งรหัสผ่านใหม่', 'user.password_reset_link_denied': 'ออกลิงก์ตั้งรหัสผ่านใหม่ถูกปฏิเสธ',
+  'user.password_reset_link_failed': 'ออกลิงก์ตั้งรหัสผ่านใหม่ไม่สำเร็จ',
+  'user.password_reset_request': 'ขออนุมัติลิงก์ตั้งรหัสผ่านใหม่', 'user.password_reset_request_denied': 'ขออนุมัติลิงก์ตั้งรหัสผ่านใหม่ถูกปฏิเสธ',
+  'user.password_reset_approve_denied': 'อนุมัติลิงก์ตั้งรหัสผ่านใหม่ถูกปฏิเสธ', 'user.password_reset_failed': 'ออกลิงก์ตั้งรหัสผ่านใหม่ (อนุมัติแล้ว) ไม่สำเร็จ',
+  'user.password_reset_reject': 'ปฏิเสธคำขอลิงก์ตั้งรหัสผ่านใหม่', 'user.password_reset_cancel': 'ยกเลิกคำขอลิงก์ตั้งรหัสผ่านใหม่',
+  'user.password_reset_expired': 'คำขอลิงก์ตั้งรหัสผ่านใหม่หมดอายุ',
 }

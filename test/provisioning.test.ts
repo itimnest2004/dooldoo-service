@@ -250,7 +250,8 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
     assert.equal(sent.headers['x-service-session'], ownerToken)
     await submit(draft.id, 409) // ปิดแล้ว
     const timeline = (await api(`/provision/drafts/${draft.id}`, 200, undefined, owner)).payload.timeline as Json[]
-    assert.deepEqual(timeline.map((e) => e.action), ['draft_created', 'submit', 'result', 'approval_checked', 'approval_checked', 'retry', 'executed'])
+    // SVC-OPS-1229 แพ็ก 1 สร้างร่างแล้วส่งให้ผู้อนุมัติในหน้าอนุมัติของ Core ทันที (approval_requested)
+    assert.deepEqual(timeline.map((e) => e.action), ['draft_created', 'approval_requested', 'submit', 'result', 'approval_checked', 'approval_checked', 'retry', 'executed'])
     assert.equal(timeline.at(-1)!.outcome, 'executed')
     assert.equal(timeline.at(-1)!.core_request_id, done.draft.coreRequestId)
     const detail = (await api('/provision/tenants/' + companyA.tenantId, 200, undefined, owner)).payload
@@ -414,7 +415,7 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
     const old = (await api(`/provision/drafts/${draft.id}`, 200, undefined, owner)).payload
     assert.equal(old.supersededBy, moved.draft.id)
     assert.equal(old.handoff, null, 'ร่างเดิมไม่มีข้อมูลส่งผู้อนุมัติแล้ว')
-    assert.deepEqual(old.timeline.map((e: Json) => e.action), ['draft_created', 'superseded'])
+    assert.deepEqual(old.timeline.map((e: Json) => e.action), ['draft_created', 'approval_requested', 'superseded']) // SVC-OPS-1229 แพ็ก 1
 
     // ร่างเดิมส่งไม่ได้ และเปลี่ยนเป้าหมายซ้ำไม่ได้ ร่างใหม่ส่งก่อนอนุมัติ → Core ตอบ APPROVAL_REQUIRED (การอนุมัติเดิมไม่ติดมา)
     await submit(draft.id, 409)
@@ -544,6 +545,7 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
     const resend = await submit(unsure.id, 200)
     assert.notEqual(resend.payload.message, expiredMessage)
     assert.notEqual(resend.payload.draft.status, 'expired')
-    assert.equal(stub.seen.filter((r) => r.headers['idempotency-key'] === unsure.idempotencyKey).length, 1)
+    // SVC-OPS-1229 แพ็ก 1 คีย์เดียวกันใช้ส่งร่างให้ผู้อนุมัติหนึ่งครั้ง (/approval-requests) + ส่งงานหนึ่งครั้ง
+    assert.equal(stub.seen.filter((r) => r.headers['idempotency-key'] === unsure.idempotencyKey && r.path !== '/internal/v1/approval-requests').length, 1)
   })
 })

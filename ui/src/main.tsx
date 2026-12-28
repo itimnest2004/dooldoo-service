@@ -10,6 +10,7 @@ import {
   ApprovalsPage, CompaniesPage, CompanyPage, OverviewPage, PageHeader, PermissionGuide, SystemPage, UserPage, UsersPage, canReadUsers, canSupport, type ConsoleCtx,
 } from './console.tsx'
 import { ContactSettingsPage, HelpdeskPage, canHelpdesk } from './helpdesk.tsx' // HELP-CONTACT
+import { ErrorsPage, canReadErrors } from './ops.tsx' // SVC-OPS-1229 แพ็ก 3
 import './style.css'
 
 type Session = { staff: null, setup: boolean } | { staff: Staff, csrf: string }
@@ -163,6 +164,7 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
       ...(owner ? [{ id: 'audit', label: 'บันทึกตรวจสอบ', icon: 'list' as const }, { id: 'team', label: 'ทีมผู้ให้บริการ', icon: 'key' as const }] : []),
       ...(owner ? [{ id: 'contact', label: 'ช่องทางติดต่อ', icon: 'phone' as const }] : []), // HELP-CONTACT
       { id: 'system', label: 'สถานะระบบ', icon: 'server' },
+      ...(canReadErrors(staff) ? [{ id: 'errors', label: 'ข้อผิดพลาดของระบบ', icon: 'alert' as const }] : []), // SVC-OPS-1229 แพ็ก 3
     ] },
   ]
   const known = groups.flatMap((g) => g.items.map((i) => i.id))
@@ -218,6 +220,7 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
           <StaffPanel me={staff} csrf={csrf} onSessionEnd={onSessionEnd} />
         </>}
         {page === 'system' && <SystemPage ctx={ctx} />}
+        {page === 'errors' && <ErrorsPage ctx={ctx} />}{/* SVC-OPS-1229 แพ็ก 3 */}
         {page === 'helpdesk' && <HelpdeskPage key={`${route.id}|${route.params.get('tenant') ?? ''}`} ctx={ctx} id={route.id} params={route.params} />}
         {page === 'contact' && owner && <ContactSettingsPage ctx={ctx} />}
         {page === 'missing' && <>

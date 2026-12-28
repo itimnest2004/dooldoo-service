@@ -6,6 +6,9 @@ import { Alert, ApiError, Chip, ConfirmDialog, EmptyState, Icon, Skeleton, api, 
 import { AuditRows, formatDate, permissionHints, permissionLabels, type AuditItem } from './admin.tsx'
 import { TenantMembers, type Member } from './members.tsx'
 import { SupportAccessPanel } from './support.tsx'
+import { OpsChecks, opsTodoIcons, type OpsCheck } from './ops.tsx' // SVC-OPS-1229 แพ็ก 3
+import { CompanyHealth } from './company-health.tsx' // SVC-OPS-1229 แพ็ก 4
+import { ResetLinkOnce, type ResetLink } from './reset-link.tsx' // SVC-OPS-1229 แพ็ก 2
 
 // SVC-REDESIGN หน้าจอคอนโซลผู้ให้บริการแบบใหม่ (แถบข้าง + หน้าแยก) ใช้ส่วนประกอบเดิม: ConfirmDialog (CON-UIFIX), TenantMembers,
 // SupportAccessPanel, AuditRows · ปุ่มที่ต้องมีสิทธิ์แสดงเฉพาะผู้มีสิทธิ์ (server ตรวจซ้ำทุกคำขอ)
@@ -122,7 +125,7 @@ type Overview = {
     pendingSupportSessions?: number | null
     pendingApprovals: number
   }
-  todo: { key: string, count: number, label: string, href: string }[]
+  todo: { key: string, count: number, label: string, href: string, level?: 'warn' | 'error' }[] // SVC-OPS-1229 แพ็ก 3 level เฉพาะรายการตรวจระบบ
   recent: AuditItem[]
   recentScope: 'all' | 'mine'
 }
@@ -178,8 +181,8 @@ export function OverviewPage({ ctx }: { ctx: ConsoleCtx }) {
         <section className="panel" aria-labelledby="todo-title">
           <div className="panel-head"><h2 id="todo-title">สิ่งที่ต้องทำ</h2><span className="meta">{data.todo.length ? `${data.todo.length} เรื่อง` : ''}</span></div>
           {data.todo.length === 0 ? <EmptyState icon="check" title="ไม่มีงานค้าง" hint="คำขอใหม่จากลูกค้าและเพื่อนร่วมทีมจะขึ้นที่นี่" />
-            : <ul className="todo">{data.todo.map((item) => <li key={item.key}><a href={item.href}>
-              <span className="todo-icon"><Icon name={todoIcons[item.key] ?? 'inbox'} size={18} /></span>
+            : <ul className="todo">{data.todo.map((item) => <li key={item.key} data-level={item.level}><a href={item.href}>
+              <span className="todo-icon"><Icon name={todoIcons[item.key] ?? opsTodoIcons[item.key] ?? 'inbox'} size={18} /></span>
               <span className="todo-label">{item.label}</span>
               <span className="count alert">{item.count}</span>
               <Icon name="arrow" size={16} />
@@ -323,6 +326,7 @@ type CompanyPageData = {
 }
 const companyTabs = [
   ['info', 'ข้อมูลบริษัท'], ['users', 'ผู้ใช้'], ['modules', 'โมดูล'], ['usage', 'การใช้งาน'], ['support', 'ช่วยเหลือ'], ['notes', 'บันทึกการติดต่อ'], ['history', 'ประวัติ'],
+  ['health', 'ความพร้อม/ตรวจข้อมูล'], // SVC-OPS-1229 แพ็ก 4
 ] as const
 type CompanyTab = (typeof companyTabs)[number][0]
 
@@ -409,6 +413,7 @@ export function CompanyPage({ ctx, id, tab }: { ctx: ConsoleCtx, id: string, tab
       {current === 'support' && <CompanySupport ctx={ctx} data={data} />}
       {current === 'notes' && <CompanyNotes ctx={ctx} tenantId={company.id} onAdded={() => void reload()} />}
       {current === 'history' && <CompanyHistory ctx={ctx} tenantId={company.id} />}
+      {current === 'health' && <CompanyHealth ctx={ctx} tenantId={company.id} companyName={company.tenant_name} canSupportTab={data.can.support} />}{/* SVC-OPS-1229 แพ็ก 4 */}
     </section>
     <ConfirmDialog state={confirm} onClose={() => setConfirm(undefined)} />
   </>
@@ -592,7 +597,8 @@ type UserPageData = {
   sessions: { open: number, lastSeenAt: string | null }
   memberships: { tenantId: string, tenantCode: string, companyName: string, status: string, tenantSuspended: boolean, isSuperUser: boolean }[]
   events: { action: string, reason: string, createdAt: string | null, requestId: string | null }[]
-  can: { manage: boolean }
+  can: { manage: boolean, resetLink?: boolean }
+  resetLink?: { pending: boolean, channel: 'provider' | 'tenant' | null, expiresAt: string | null } // SVC-OPS-1229 แพ็ก 2
 }
 
 export function UsersPage({ ctx, q }: { ctx: ConsoleCtx, q: string }) {
@@ -635,6 +641,7 @@ export function UsersPage({ ctx, q }: { ctx: ConsoleCtx, q: string }) {
 
 const eventLabels: Record<string, string> = {
   'user.sessions_revoke': 'บังคับออกจากระบบ', 'user.unlock': 'ปลดล็อก', 'user.suspend': 'ระงับทั้งระบบ', 'user.resume': 'คืนสิทธิ์',
+  'user.password_reset_link': 'ออกลิงก์ตั้งรหัสผ่านใหม่', // SVC-OPS-1229 แพ็ก 2
 }
 
 export function UserPage({ ctx, id }: { ctx: ConsoleCtx, id: string }) {
@@ -642,6 +649,7 @@ export function UserPage({ ctx, id }: { ctx: ConsoleCtx, id: string }) {
   const [confirm, setConfirm] = useState<ConfirmState>()
   const [actError, setActError] = useState('')
   const { busy, run } = useAct(ctx, setActError)
+  const [issued, setIssued] = useState<ResetLink>() // SVC-OPS-1229 แพ็ก 2 ลิงก์ที่เพิ่งออก (อยู่ในหน้านี้เท่านั้น)
   if (!data) return <>
     <PageHeader title="ผู้ใช้" purpose="กำลังเปิดข้อมูลผู้ใช้" back={{ href: '#/users', label: 'ผู้ใช้ทั้งระบบ' }} />
     {error ? <LoadError error={error} onRetry={() => void reload()} /> : loading && <Skeleton rows={5} />}
@@ -651,11 +659,27 @@ export function UserPage({ ctx, id }: { ctx: ConsoleCtx, id: string }) {
   const act = (path: string, extra: Record<string, unknown>, done: string) => (reason?: string) =>
     void run(`/console/users/${id}/${path}`, { ...extra, reason }, done).then((ok) => ok && reload())
   const supers = data.memberships.filter((m) => m.isSuperUser && m.status === 'active' && !m.tenantSuspended)
+  // SVC-OPS-1229 แพ็ก 2 ผู้ใช้ที่เป็น Super User ของบริษัทใด ต้องให้ผู้อนุมัติคนที่สองอนุมัติก่อนออกลิงก์ (Core ตรวจซ้ำ)
+  const resetNeedsApproval = data.memberships.some((m) => m.isSuperUser && m.status !== 'removed')
+  const resetDetails = [{ label: 'ผู้ใช้', value: who }, ...(data.resetLink?.pending ? [{ label: 'ลิงก์เดิมที่ยังใช้ได้', value: `หมดอายุ ${formatDate(data.resetLink.expiresAt, true)} จะใช้ไม่ได้ทันที` }] : [])]
+  const resetButton = data.can.resetLink && <button type="button" className="btn" disabled={busy || suspended} data-testid="reset-link-button"
+    title={suspended ? 'คืนสิทธิ์ผู้ใช้ก่อน จึงออกลิงก์ตั้งรหัสผ่านได้' : undefined} onClick={() => setConfirm(resetNeedsApproval ? {
+      title: 'ขออนุมัติลิงก์ตั้งรหัสผ่านใหม่?', tone: 'primary', confirmLabel: 'ส่งคำขอ',
+      description: 'ผู้ใช้นี้เป็น Super User ต้องให้เจ้าหน้าที่ที่มีสิทธิ์อนุมัติอีกคนอนุมัติก่อน ลิงก์จะแสดงครั้งเดียวกับผู้อนุมัติ',
+      details: resetDetails, reasonLabel: 'ยืนยันตัวตนผู้ติดต่ออย่างไร',
+      onConfirm: (reason) => void run(`/console/users/${id}/password-reset-request`, { reason }, 'ส่งคำขอให้ผู้อนุมัติแล้ว'),
+    } : {
+      title: 'ออกลิงก์ตั้งรหัสผ่านใหม่?', tone: 'primary', confirmLabel: 'ออกลิงก์',
+      description: 'ลิงก์ใช้ได้ครั้งเดียวภายใน 24 ชั่วโมง แสดงครั้งเดียวให้คัดลอก ระบบไม่ส่งอีเมล ใครถือลิงก์ก็ตั้งรหัสผ่านของบัญชีนี้ได้ ส่งให้เจ้าของบัญชีเองเท่านั้น',
+      details: resetDetails, reasonLabel: 'ยืนยันตัวตนผู้ติดต่ออย่างไร',
+      onConfirm: (reason) => void run<ResetLink>(`/console/users/${id}/password-reset-link`, { reason }, 'ออกลิงก์แล้ว').then((got) => { if (got) { setIssued(got); void reload() } }),
+    })}><Icon name="key" size={16} />{resetNeedsApproval ? 'ขออนุมัติลิงก์ตั้งรหัสผ่าน' : 'ออกลิงก์ตั้งรหัสผ่าน'}</button>
   return <>
     <PageHeader back={{ href: '#/users', label: 'ผู้ใช้ทั้งระบบ' }}
       title={<span className="title-with-chip">{data.user.displayName}<StatusChip status={data.status} />{data.lock.locked && <Chip tone="pending">ล็อกจากรหัสผิด</Chip>}</span>}
       purpose={<><span className="code">{data.user.username}</span> · ลงทะเบียน {formatDate(data.user.createdAt)} · ใช้งานล่าสุด {ago(data.sessions.lastSeenAt, 'ยังไม่เคย')}</>}
       action={data.can.manage && <>
+        {resetButton}
         <button type="button" className="btn" disabled={busy} onClick={() => setConfirm({
           title: 'บังคับออกจากระบบทุกอุปกรณ์?', confirmLabel: 'บังคับออก', description: 'ผู้ใช้ต้องเข้าระบบใหม่ทุกเครื่อง ทุกบริษัท รวมแอป HR/ขนส่ง ใช้เมื่อสงสัยว่ามีคนอื่นใช้บัญชีหรือเครื่องหาย',
           details: [{ label: 'ผู้ใช้', value: who }, { label: 'เซสชันที่เปิดอยู่', value: `${data.sessions.open} รายการ` }], reasonLabel: 'เหตุผล',
@@ -698,7 +722,10 @@ export function UserPage({ ctx, id }: { ctx: ConsoleCtx, id: string }) {
           <div><dt>ใช้งานล่าสุด</dt><dd>{data.sessions.lastSeenAt ? formatDate(data.sessions.lastSeenAt, true) : 'ยังไม่เคย'}</dd></div>
           <div><dt>ใส่รหัสผิดติดกัน</dt><dd>{data.lock.failures}{data.lock.limit ? ` จาก ${data.lock.limit} ครั้ง` : ''}{data.lock.locked && data.lock.until && <span className="tone-bad"> · ล็อกถึง {formatDate(data.lock.until, true)}</span>}</dd></div>
         </dl>
-        <p className="hint">ลืมรหัสผ่าน: รอบนี้ยังไม่มีลิงก์รีเซ็ตรหัสผ่าน ให้ Super User ของบริษัทช่วย หรือแจ้งทีมพัฒนา</p>
+        {/* SVC-OPS-1229 แพ็ก 2 ลิงก์ตั้งรหัสผ่านที่ยังใช้ได้ (ไม่แสดงลิงก์) */}
+        <dl className="facts"><div><dt>ลิงก์ตั้งรหัสผ่านที่ยังใช้ได้</dt><dd data-testid="reset-link-pending">{data.resetLink?.pending
+          ? <>มี · {data.resetLink.channel === 'tenant' ? 'Super User ของบริษัทออกให้' : 'ผู้ให้บริการออกให้'} · หมดอายุ {formatDate(data.resetLink.expiresAt, true)}</> : 'ไม่มี'}</dd></div></dl>
+        <p className="hint">ลืมรหัสผ่าน: ยืนยันตัวตนผู้ติดต่อก่อน แล้วกด "ออกลิงก์ตั้งรหัสผ่าน" ลิงก์ใช้ได้ครั้งเดียวภายใน 24 ชั่วโมง (Super User ต้องมีผู้อนุมัติอีกคน)</p>
       </section>
     </div>
     <section className="panel" aria-labelledby="user-events-title">
@@ -709,6 +736,7 @@ export function UserPage({ ctx, id }: { ctx: ConsoleCtx, id: string }) {
       </li>)}</ol> : <EmptyState icon="history" title="ยังไม่เคยมีการดูแลบัญชีนี้" />}
     </section>
     <ConfirmDialog state={confirm} onClose={() => setConfirm(undefined)} />
+    {issued && <ResetLinkOnce issued={issued} who={`${data.user.displayName} · ${data.user.username}`} onClose={() => setIssued(undefined)} />}
   </>
 }
 
@@ -718,18 +746,21 @@ type ApprovalItem = {
   type: string, id: string, tenantId: string | null, tenantCode: string | null, tenantName: string | null, requesterId: string, requesterName: string,
   reason: string, createdAt: string, status: string, mine: boolean, canApprove: boolean, canReject: boolean, canCancel: boolean, canCheck?: boolean,
   expiresAt?: string | null, approverName?: string | null,
+  userId?: string | null, userLabel?: string | null, // SVC-OPS-1229 แพ็ก 2
   detail?: { scope?: string, minutes?: number, approvalId?: string, expiresAt?: string },
 }
 type ApprovalHistory = { type: string, id: string, tenant_code: string, tenant_name: string, requester_name: string, approver_name: string | null, status: string, reason: string, decision_reason: string | null, failure_code: string | null, decided_at: string }
 type Approvals = { items: ApprovalItem[], history: ApprovalHistory[], can: { customerApprover: boolean, supportApprover: boolean, owner: boolean } }
 
-const approvalTypes: Record<string, { label: string, what: (item: { tenantName: string | null }) => string, group: string }> = {
+const approvalTypes: Record<string, { label: string, what: (item: { tenantName: string | null, userLabel?: string | null }) => string, group: string }> = {
   tenant_suspend: { label: 'ระงับบริษัท', what: (i) => `ระงับการใช้งานของ ${i.tenantName}`, group: 'tenant' },
   tenant_resume: { label: 'เปิดบริษัทอีกครั้ง', what: (i) => `เปิดให้ ${i.tenantName} ใช้งานอีกครั้ง`, group: 'tenant' },
   support_break_glass: { label: 'ช่วยเหลือฉุกเฉิน', what: (i) => `เข้าช่วยเหลือ ${i.tenantName} โดยบริษัทยังไม่ได้อนุญาต`, group: 'support' },
   create_tenant: { label: 'สร้างบริษัท', what: (i) => `สร้างบริษัทใหม่ ${i.tenantName}`, group: 'provision' },
   assign_super_user: { label: 'แต่งตั้ง Super User', what: (i) => `แต่งตั้ง Super User ของ ${i.tenantName}`, group: 'provision' },
   revoke_super_user: { label: 'ถอน Super User', what: (i) => `ถอน Super User ของ ${i.tenantName}`, group: 'provision' },
+  reissue_super_user_invite: { label: 'ออกลิงก์เชิญ Super User ใหม่', what: (i) => `ออกลิงก์เชิญ Super User คนแรกของ ${i.tenantName} ใหม่`, group: 'provision' }, // SVC-OPS-1229 แพ็ก 1
+  user_password_reset: { label: 'ลิงก์ตั้งรหัสผ่านใหม่', what: (i) => `ออกลิงก์ตั้งรหัสผ่านใหม่ให้ ${i.userLabel ?? 'ผู้ใช้'} (Super User ของ ${i.tenantName})`, group: 'user' }, // SVC-OPS-1229 แพ็ก 2
 }
 const historyStatus: Record<string, [string, 'allowed' | 'denied' | 'bad' | 'pending']> = {
   approved: ['อนุมัติแล้ว', 'allowed'], launched: ['อนุมัติและเข้าแล้ว', 'allowed'], launching: ['อนุมัติแล้ว', 'allowed'], rejected: ['ไม่อนุมัติ', 'bad'],
@@ -748,15 +779,25 @@ const draftStatus: Record<string, string> = { drafted: 'รอผู้อนุ
 
 export function ApprovalsPage({ ctx }: { ctx: ConsoleCtx }) {
   const { data, error, loading, reload } = useLoad<Approvals>('/console/approvals', ctx)
-  const [filter, setFilter] = useState<'all' | 'tenant' | 'support' | 'provision'>('all')
+  const [filter, setFilter] = useState<'all' | 'tenant' | 'user' | 'support' | 'provision'>('all')
   const [confirm, setConfirm] = useState<ConfirmState>()
   const [actError, setActError] = useState('')
   const { busy, run } = useAct(ctx, setActError)
   const done = (ok: unknown) => { if (ok) void reload() }
+  const [issued, setIssued] = useState<{ link: ResetLink, who: string }>() // SVC-OPS-1229 แพ็ก 2 ลิงก์จากการอนุมัติ (แสดงครั้งเดียว)
 
   function approve(item: ApprovalItem) {
     const info = approvalTypes[item.type]
     const support = item.type === 'support_break_glass'
+    if (item.type === 'user_password_reset') return setConfirm({ // SVC-OPS-1229 แพ็ก 2
+      title: `อนุมัติ: ${info.label}?`, tone: 'primary', confirmLabel: 'อนุมัติและออกลิงก์',
+      description: 'ลิงก์แสดงครั้งเดียวกับคุณ ใช้ได้ครั้งเดียวภายใน 24 ชั่วโมง ส่งให้เจ้าของบัญชีเองเท่านั้น ลิงก์เดิมที่ยังใช้ได้จะใช้ไม่ได้ทันที',
+      details: [{ label: 'เรื่อง', value: info.what(item) }, { label: 'ผู้ขอ', value: item.requesterName }, { label: 'เหตุผล', value: `“${item.reason}”` }],
+      onConfirm: () => void run<ResetLink>(`/console/admin-requests/${item.id}/approve`, {}, 'อนุมัติแล้ว').then((got) => {
+        if (got?.link) setIssued({ link: got, who: item.userLabel ?? '' })
+        done(got)
+      }),
+    })
     setConfirm({
       title: `อนุมัติ: ${info.label}?`, tone: item.type === 'tenant_suspend' ? 'danger' : 'primary', confirmLabel: 'อนุมัติ',
       description: item.type === 'tenant_suspend' ? 'ผู้ใช้ทุกคนของบริษัทจะถูกออกจากระบบทันทีและเข้าไม่ได้จนกว่าจะเปิดคืน'
@@ -794,7 +835,7 @@ export function ApprovalsPage({ ctx }: { ctx: ConsoleCtx }) {
     {!data && loading && <Skeleton rows={4} />}
     {data && <>
       <div className="seg" role="radiogroup" aria-label="กรองประเภทคำขอ">
-        {([['all', 'ทั้งหมด', data.items.length], ['tenant', 'ระงับ/เปิดบริษัท', count('tenant')], ['support', 'ช่วยเหลือฉุกเฉิน', count('support')],
+        {([['all', 'ทั้งหมด', data.items.length], ['tenant', 'ระงับ/เปิดบริษัท', count('tenant')], ['user', 'ลิงก์ตั้งรหัสผ่าน', count('user')], ['support', 'ช่วยเหลือฉุกเฉิน', count('support')],
           ...(data.can.owner ? [['provision', 'สร้างบริษัท/Super User', count('provision')]] : [])] as [typeof filter, string, number][]).map(([key, label, c]) =>
           <button key={key} type="button" role="radio" aria-checked={filter === key} onClick={() => setFilter(key)}>{label} <span className="count">{c}</span></button>)}
       </div>
@@ -849,6 +890,7 @@ export function ApprovalsPage({ ctx }: { ctx: ConsoleCtx }) {
       </section>
     </>}
     <ConfirmDialog state={confirm} onClose={() => setConfirm(undefined)} />
+    {issued && <ResetLinkOnce issued={issued.link} who={issued.who} onClose={() => setIssued(undefined)} />}
   </>
 }
 
@@ -873,6 +915,8 @@ type SystemData = {
   certificate: { expiresAt: string, daysLeft: number } | null
   modules: Probe[]
   checkedAt: string
+  // SVC-OPS-1229 แพ็ก 3 รายการตรวจเตือนก่อนระบบล่ม
+  checks?: OpsCheck[], errors?: { last24h: number, lastAt: string | null } | null, canReadErrors?: boolean
 }
 
 function Health({ ok, warn, label }: { ok: boolean | null, warn?: boolean, label: string }) {
@@ -900,6 +944,7 @@ export function SystemPage({ ctx }: { ctx: ConsoleCtx }) {
       action={<button type="button" className="btn" disabled={loading} onClick={() => void reload()}><Icon name="refresh" size={16} />{loading ? 'กำลังตรวจ…' : 'ตรวจอีกครั้ง'}</button>} />
     {error && !data && <LoadError error={error} onRetry={() => void reload()} />}
     {!data && loading && <Skeleton rows={4} />}
+    {data?.checks && <OpsChecks checks={data.checks} errors={data.errors} canSearch={data.canReadErrors} />}
     {data && <section className="panel" aria-label="ผลการตรวจ">
       <ul className="health-list">
         <li>

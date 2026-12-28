@@ -117,7 +117,7 @@ type CompanyDetail = {
   requests: { id: string, module_code: ModuleCode, requested_at: string }[]
   drafts?: { id: string, operation: string, status: string, requested_by_name: string, created_at: string }[]
 }
-const operationLabels: Record<string, string> = { create_tenant: 'สร้างบริษัท', assign_super_user: 'แต่งตั้ง Super User', revoke_super_user: 'ถอน Super User' }
+const operationLabels: Record<string, string> = { create_tenant: 'สร้างบริษัท', assign_super_user: 'แต่งตั้ง Super User', revoke_super_user: 'ถอน Super User', reissue_super_user_invite: 'ออกลิงก์เชิญ Super User ใหม่' } // SVC-OPS-1229 แพ็ก 1 เพิ่มรายการสุดท้าย
 const draftStatusLabels: Record<string, string> = {
   ...draftLabels, executed: 'สำเร็จ', rejected: 'ถูกปฏิเสธ', expired: 'หมดอายุ', failed: 'ล้มเหลว', cancelled: 'ยกเลิก',
 }

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { audit, hasPermission, type Staff, type StaffPermission } from './auth.ts'
-import { CoreTransportError, safeCode, safeRequestId, type CoreResult } from './core-client.ts'
+import { safeCode, safeRequestId, type CoreResult } from './core-client.ts'
 import { HttpError, uuid } from './input.ts'
 import { companyDetail, searchAudit } from './admin.ts'
 import { addonCodes, addonSql, moduleCodes } from './modules.ts'
@@ -9,6 +9,8 @@ import { client, safeText, supportLimits, viaCore } from './support.ts'
 import { approverLinked, linkedMessage } from './linked.ts'
 import { afterLegacyDrain, legacyDrainedAt } from './legacy-drain.ts'
 import { helpdeskTodo } from './helpdesk.ts' // HELP-CONTACT
+import { coreSystem, opsStatus, opsTodo, refusalMessage, transportMessage } from './ops.ts' // SVC-OPS-1229 แพ็ก 3
+import { RESET_KIND, approveResetRequest, canIssueReset, issueResetLink, requestResetLink, resetLinkView, settleStuckResetRequests } from './password-reset.ts' // SVC-OPS-1229 แพ็ก 2
 
 // SVC-REDESIGN คอนโซลผู้ให้บริการใหม่ (docs/plan/artifact/SVC-REDESIGN/README.md ใน repo หลัก)
 // ภาพรวม · บริษัทลูกค้า (รายชื่อ/รายละเอียด/การใช้งาน/บันทึกการติดต่อ/ประวัติ/ระงับสองคน) · ผู้ใช้ทั้งระบบ · กล่องรออนุมัติ · สถานะระบบ
@@ -95,7 +97,7 @@ export async function overviewPage(ctx: Context) {
   )
   const owner = staff.role === 'owner'
   const items = [
-    { key: 'admin_requests', count: todo.admin, label: 'คำขอระงับ/เปิดบริษัทรออนุมัติ', href: '#/approvals', show: true },
+    { key: 'admin_requests', count: todo.admin, label: 'คำขอระงับ/เปิดบริษัทหรือลิงก์ตั้งรหัสผ่านรออนุมัติ', href: '#/approvals', show: true },
     { key: 'admin_verifying', count: todo.verifying, label: 'คำขอระงับ/เปิดบริษัทที่กำลังตรวจสอบผลกับ Core', href: '#/approvals', show: true },
     { key: 'support_requests', count: todo.support, label: 'คำขอเข้าช่วยเหลือฉุกเฉินรออนุมัติ', href: '#/support', show: any(staff, 'support', 'support_approver') },
     { key: 'drafts', count: todo.drafts, label: 'ร่างสร้างบริษัท/เปลี่ยน Super User รอผู้อนุมัติที่ Core', href: '#/approvals', show: owner },
@@ -106,6 +108,8 @@ export async function overviewPage(ctx: Context) {
   // HELP-CONTACT เรื่องที่ลูกค้าแจ้งรอเจ้าหน้าที่ตอบ (เจ้าของ/สิทธิ์ support · Core ไม่ตอบ = ไม่แสดง)
   const helpdesk = ctx.core.client ? await helpdeskTodo(ctx) : null
   if (helpdesk) items.splice(items.findIndex((item) => item.key === 'module_requests') + 1 || items.length, 0, helpdesk)
+  // SVC-OPS-1229 แพ็ก 3 เตือนก่อนระบบล่ม (ใบรับรอง กุญแจค้นหา ขั้น schema งานประจำ) ขึ้นก่อนรายการอื่น ลิงก์ไปหน้าสถานะระบบ
+  items.unshift(...await opsTodo(ctx))
   const recent = await searchAudit(db, new URLSearchParams(owner ? { limit: '8' } : { limit: '8', staff: staff.id }))
   const value = core.value as Record<string, any> | null
   return {
@@ -178,7 +182,7 @@ export async function companyPage(ctx: Context, rawId: string) {
   if (ctx.core.client) await sweepAdminRequests(ctx)
   const { rows: open } = await ctx.db.query(
     `SELECT id, kind, reason, requester_id, requester_name, created_at, status, ${expiresAtSql} AS expires_at FROM dooldoo_service.admin_request
-     WHERE tenant_id = $1 AND status IN ('pending', 'approving', 'verifying') ORDER BY created_at DESC LIMIT 1`, [id],
+     WHERE tenant_id = $1 AND status IN ('pending', 'approving', 'verifying') AND kind <> 'user_password_reset' ORDER BY created_at DESC LIMIT 1`, [id], // SVC-OPS-1229 แพ็ก 2
   )
   const { rows: [notes] } = await ctx.db.query<{ n: number }>('SELECT count(*)::int AS n FROM dooldoo_service.company_note WHERE tenant_id = $1', [id])
   return {
@@ -256,10 +260,11 @@ const expiredMessage = `คำขอนี้หมดอายุแล้ว (
 const verifyingMessage = 'ยังไม่ทราบผลจาก Core ระบบกำลังตรวจสอบผล (ไม่ต้องกดอนุมัติซ้ำ) โหลดหน้ารออนุมัติอีกครั้งภายหลัง'
 
 type AdminRequestRow = {
-  id: string, kind: 'tenant_suspend' | 'tenant_resume', tenant_id: string, tenant_code: string, tenant_name: string, reason: string,
+  id: string, kind: 'tenant_suspend' | 'tenant_resume' | 'user_password_reset', tenant_id: string, tenant_code: string, tenant_name: string, reason: string,
   requester_id: string, requester_name: string, status: string, approver_id: string | null, approver_name: string | null,
   decision_reason: string | null, decided_at: string | null, core_request_id: string | null, failure_code: string | null, created_at: string,
   expires_at?: string, core_not_after?: string | null, last_checked_at?: string | null, late_final?: boolean,
+  user_id?: string | null, user_label?: string | null, // SVC-OPS-1229 แพ็ก 2 คำขอลิงก์ตั้งรหัสผ่าน
 }
 
 const actionOf = (row: AdminRequestRow) => row.kind === 'tenant_suspend' ? 'suspend' : 'resume'
@@ -289,8 +294,9 @@ async function expireStale(ctx: Context, id?: string) {
        WHERE status = 'pending' AND NOT (${liveRequest})${id ? ' AND id = $1' : ''} RETURNING *`, id ? [id] : [],
     )
     for (const row of rows) {
-      await audit(tx, asStaff(row.requester_id, row.requester_name), `tenant.${actionOf(row)}_expired`,
-        { tenant: row.tenant_id, request: row.id, ttlHours: adminRequestLimits.ttlHours, observedBy: ctx.staff.id })
+      // SVC-OPS-1229 แพ็ก 2 คำขอลิงก์ตั้งรหัสผ่าน = user.password_reset_expired
+      await audit(tx, asStaff(row.requester_id, row.requester_name), row.kind === RESET_KIND ? 'user.password_reset_expired' : `tenant.${actionOf(row)}_expired`,
+        { tenant: row.tenant_id, request: row.id, ttlHours: adminRequestLimits.ttlHours, observedBy: ctx.staff.id, ...(row.user_id ? { user: row.user_id } : {}) })
     }
     return rows.length
   })
@@ -412,10 +418,12 @@ async function lateRecheck(ctx: Context) {
 // เรียกตอนโหลดหน้ารออนุมัติ/บริษัท/ภาพรวม: ปิดคำขอหมดอายุ และตรวจผลคำขอที่ไม่ทราบผล (ครั้งละไม่เกิน 10 รายการ)
 export async function sweepAdminRequests(ctx: Context) {
   await expireStale(ctx)
+  await settleStuckResetRequests(ctx, adminRequestLimits.settleMinutes) // SVC-OPS-1229 แพ็ก 2 ไม่ตรวจผลคำขอลิงก์กับ Core (ไม่มีใครถือลิงก์)
   if (!ctx.core.client) return
   const { rows } = await ctx.db.query<{ id: string }>(
     `SELECT id FROM dooldoo_service.admin_request
-     WHERE status = 'verifying' OR (status = 'approving' AND updated_at <= now() - make_interval(mins => ${adminRequestLimits.settleMinutes}))
+     WHERE (status = 'verifying' OR (status = 'approving' AND updated_at <= now() - make_interval(mins => ${adminRequestLimits.settleMinutes})))
+       AND kind <> '${RESET_KIND}' -- SVC-OPS-1229 FIX-SEC2 L-1 คำขอลิงก์ไม่ใช้การตรวจผลของการระงับบริษัท
      ORDER BY last_checked_at NULLS FIRST, updated_at LIMIT 10`,
   )
   for (const { id } of rows) await reconcileAdminRequest(ctx, id)
@@ -454,6 +462,7 @@ export async function createAdminRequest(ctx: Context, body: Record<string, unkn
 export async function approveAdminRequest(ctx: Context, rawId: string) {
   if (!canApproveCustomers(ctx.staff)) await deny(ctx, 'tenant.approve_denied', { request: idOf(rawId), code: 'FORBIDDEN' }, 'ต้องมีสิทธิ์อนุมัติการระงับบริษัท')
   const row = await adminRequestOf(ctx, rawId)
+  if (row.kind === RESET_KIND) return approveResetRequest(ctx, row, adminRequestLimits) // SVC-OPS-1229 แพ็ก 2
   if (row.requester_id === ctx.staff.id) {
     await deny(ctx, 'tenant.approve_denied', { tenant: row.tenant_id, request: row.id, code: 'SAME_PERSON' }, 'ผู้ขอและผู้อนุมัติต้องเป็นคนละคน')
   }
@@ -617,6 +626,7 @@ export async function approvals(ctx: Context) {
       type: row.kind, id: row.id, tenantId: row.tenant_id, tenantCode: row.tenant_code, tenantName: row.tenant_name,
       requesterId: row.requester_id, requesterName: row.requester_name, reason: row.reason, createdAt: row.created_at, status: row.status,
       expiresAt: row.expires_at ?? null, approverName: row.approver_name,
+      ...(row.kind === RESET_KIND ? { userId: row.user_id ?? null, userLabel: row.user_label ?? null } : {}), // SVC-OPS-1229 แพ็ก 2
       mine: row.requester_id === staff.id,
       canApprove: canApproveCustomers(staff) && row.requester_id !== staff.id && row.status === 'pending',
       canReject: canApproveCustomers(staff) && row.requester_id !== staff.id && row.status === 'pending',
@@ -694,7 +704,8 @@ export async function userPage(ctx: Context, rawId: string) {
     events: (Array.isArray(body.events) ? body.events : []).map((e: any) => ({
       action: safeText(e.action, 60), reason: safeText(e.reason, reasonMax), createdAt: when(e.createdAt), requestId: safeRequestId(e.requestId) ?? null,
     })),
-    can: { manage: canManageCustomers(ctx.staff) },
+    can: { manage: canManageCustomers(ctx.staff), resetLink: canIssueReset(ctx.staff) },
+    resetLink: resetLinkView(body.resetLink), // SVC-OPS-1229 แพ็ก 2 ลิงก์ตั้งรหัสผ่านที่ยังใช้ได้ (ไม่มีรหัส)
   }
 }
 
@@ -793,7 +804,7 @@ export async function systemStatus(ctx: Context) {
   let core: Record<string, unknown> = { reachable: false, error: coreClient ? null : 'ยังไม่ได้เชื่อมต่อ Core' }
   if (coreClient) {
     try {
-      const result = await coreClient.adminSystem(call(ctx))
+      const result = await coreSystem(ctx) // SVC-OPS-1229 แพ็ก 3 ผลเดียวกับรายการตรวจ (แคช 5 วินาที)
       if (result.status === 200) {
         const body = result.body as Record<string, any>
         core = {
@@ -802,10 +813,10 @@ export async function systemStatus(ctx: Context) {
           schemaStep: num(body.database?.schemaStep), tenantUpgradeStep: num(body.database?.tenantUpgradeStep), dbLatencyMs: num(body.database?.latencyMs),
         }
       } else {
-        core = { reachable: true, ms: Date.now() - started, error: `${safeText(result.body.error) || 'Core ปฏิเสธคำขอ'} (${result.status})` }
+        core = { reachable: true, ms: Date.now() - started, error: refusalMessage(result) } // SVC-OPS-1229 แพ็ก 3 แยกเหตุ เช่น ยังไม่ได้ตั้งกุญแจค้นหา
       }
     } catch (err) {
-      core = { reachable: false, ms: Date.now() - started, error: err instanceof CoreTransportError && err.code === 'TIMEOUT' ? 'Core ตอบช้าเกินกำหนด' : 'เชื่อมต่อ Core ไม่ได้' }
+      core = { reachable: false, ms: Date.now() - started, error: transportMessage(err) } // SVC-OPS-1229 แพ็ก 3 แยกเหตุ (ปฏิเสธการเชื่อมต่อ/ใบรับรอง/หมดเวลา)
     }
   }
   const validTo = coreClient?.certificateExpiry() ?? null
@@ -814,9 +825,11 @@ export async function systemStatus(ctx: Context) {
     ? { expiresAt: expires.toISOString(), daysLeft: Math.floor((expires.getTime() - Date.now()) / 86_400_000) }
     : null
   const modules = await Promise.all(moduleApps.map(async (app) => ({ code: app.code, label: app.label, ...(await probe(process.env[app.env])) })))
+  const ops = await opsStatus(ctx) // SVC-OPS-1229 แพ็ก 3 รายการตรวจ เตือนก่อนล่ม (อ่านอย่างเดียว)
   return {
     service: { version: serviceVersion, commit: serviceCommit, startedAt, node: process.version },
     core, certificate, modules, checkedAt: new Date().toISOString(),
+    checks: ops.checks, errors: ops.errors, canReadErrors: ops.canReadErrors, // SVC-OPS-1229 แพ็ก 3
   }
 }
 
@@ -852,6 +865,9 @@ export async function consolePost(ctx: Context, path: string, body: Record<strin
   if (request?.[2] === 'cancel') return cancelAdminRequest(ctx, request[1], body)
   const note = /^\/api\/console\/companies\/([^/]+)\/notes$/.exec(path)
   if (note) return addCompanyNote(ctx, note[1], body)
+  // SVC-OPS-1229 แพ็ก 2 ลิงก์ตั้งรหัสผ่านใหม่ (ทางตรง) / คำขออนุมัติเมื่อเป้าหมายเป็น Super User
+  const reset = /^\/api\/console\/users\/([^/]+)\/(password-reset-link|password-reset-request)$/.exec(path)
+  if (reset) return reset[2] === 'password-reset-link' ? issueResetLink(ctx, reset[1], body) : requestResetLink(ctx, reset[1], body)
   const user = /^\/api\/console\/users\/([^/]+)\/(revoke-sessions|unlock|suspension)$/.exec(path)
   if (user) return userAction(ctx, user[1], user[2] as keyof typeof userActions, body)
   return undefined

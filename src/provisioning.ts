@@ -5,11 +5,13 @@ import {
 } from './core-client.ts'
 import type { Database, Queryable } from './db.ts'
 import { HttpError, requiredText, uuid } from './input.ts'
+import { coreAppUrl } from './support.ts' // SVC-OPS-1229 แพ็ก 1 ที่อยู่หน้าจอ Core (หน้าอนุมัติ และลิงก์เชิญ)
 
 // Phase 2: คอนโซลเตรียมร่างคำขอและส่งให้ Core (RBAC-10) การอนุมัติอยู่ใน Core ล้วน ๆ
 // Service ไม่มีหน้าจอ/เส้นทางอนุมัติ และไม่เขียนสคีมาบริษัทหรือตาราง core
 
-export type Operation = 'create_tenant' | 'assign_super_user' | 'revoke_super_user'
+// SVC-OPS-1229 แพ็ก 1 reissue_super_user_invite = ออกลิงก์เชิญ Super User คนแรกใหม่ (ผ่านการอนุมัติเหมือนร่างอื่น)
+export type Operation = 'create_tenant' | 'assign_super_user' | 'revoke_super_user' | 'reissue_super_user_invite'
 export type DraftStatus = 'drafted' | 'approved' | 'submitting' | 'unconfirmed' | 'executed' | 'rejected' | 'expired' | 'failed' | 'cancelled'
 
 export type DraftRow = {
@@ -260,8 +262,17 @@ export function scrubbedPayload(status: DraftStatus, payload: Record<string, unk
 function summary(row: DraftRow) {
   const p = row.payload
   return row.operation === 'create_tenant'
-    ? { companyName: p.companyName, vatRate: p.vatRate, taxIdProvided: typeof p.taxId === 'string' || p.taxIdProvided === true, initialSuperUserId: p.initialSuperUserId }
+    ? {
+      companyName: p.companyName, vatRate: p.vatRate, taxIdProvided: typeof p.taxId === 'string' || p.taxIdProvided === true, initialSuperUserId: p.initialSuperUserId,
+      // SVC-OPS-1229 แพ็ก 1 ลูกค้ายังไม่มีบัญชี: ชื่อผู้ใช้ที่จะออกลิงก์เชิญให้
+      firstSuperUser: p.firstSuperUser ? firstSuperUserView(p.firstSuperUser) : undefined,
+    }
     : { action: p.action, userId: p.userId, expectedRbacRevision: p.expectedRbacRevision }
+}
+
+const firstSuperUserView = (value: unknown) => {
+  const raw = record_(value)
+  return { username: safeText(raw.username, 40), displayName: safeText(raw.displayName, 200) }
 }
 
 // RBAC-204 (ข้อค้างจาก E2E RBAC-203d) ข้อมูลที่ผู้อนุมัติต้องใช้กับ scripts/provision-approval.ts ของ Core ให้ digest ตรงกับที่ Service ส่ง:
@@ -393,8 +404,34 @@ export async function draftDetail(ctx: Context, id: string) {
     `SELECT id, action, outcome, http_status, core_request_id, attempt_id, staff_name, detail, created_at
      FROM dooldoo_service.provision_audit WHERE draft_id = $1 ORDER BY id`, [draft.id],
   )
-  const handoff = ['drafted', 'approved'].includes(draft.status) ? approverHandoff(draft) : null
-  return { draft: publicDraft(draft), timeline: timeline.rows, handoff, ...draftLinks(draft, timeline.rows) }
+  const waiting = ['drafted', 'approved'].includes(draft.status)
+  // SVC-OPS-1229 แพ็ก 1 ร่างแบบคำเชิญ/ออกลิงก์ใหม่ อนุมัติได้ที่หน้าอนุมัติของ Core เท่านั้น (สคริปต์สำรองรับเฉพาะผู้รับที่มีบัญชีแล้ว)
+  const scriptable = draft.operation !== 'reissue_super_user_invite' && !draft.payload.firstSuperUser
+  const handoff = waiting && scriptable ? approverHandoff(draft) : null
+  return { draft: publicDraft(draft), timeline: timeline.rows, handoff, approverPortal: waiting ? approverPortal() : null, ...draftLinks(draft, timeline.rows) }
+}
+
+// SVC-OPS-1229 แพ็ก 1 ผู้อนุมัติคนที่สองตัดสินในหน้าอนุมัติของ Core ด้วยบัญชี Core ของตัวเอง (Service ไม่มีปุ่ม/เส้นทางอนุมัติ)
+// ส่งเฉพาะที่อยู่หน้า (ไม่มี token/คีย์) ให้เจ้าของคัดลอกส่งผู้อนุมัติ · ยังไม่ตั้ง DOOLDOO_CORE_APP_URL = url null พร้อมเหตุ
+export function approverPortal(env: NodeJS.ProcessEnv = process.env) {
+  let url: string | null = null
+  let problem: string | null = null
+  try {
+    const page = new URL(coreAppUrl(env))
+    page.hash = 'approver'
+    url = page.toString()
+  } catch (err) {
+    problem = err instanceof HttpError ? err.message : 'ยังไม่ได้ตั้งที่อยู่หน้าจอ Core'
+  }
+  return {
+    url, problem,
+    steps: [
+      'ส่งที่อยู่หน้าอนุมัตินี้ให้ผู้อนุมัติคนที่สอง (ต้องไม่ใช่ผู้สร้างร่าง)',
+      'ผู้อนุมัติเข้าสู่ระบบด้วยบัญชี Dooldoo ของตัวเอง ที่ลงทะเบียนเป็นผู้อนุมัติกับฝ่ายปฏิบัติการแล้ว',
+      'ผู้อนุมัติตรวจสรุปคำขอ ใส่เลขอ้างอิงหลักฐานจากเจ้าของบริษัท ยืนยันรหัสผ่าน แล้วกดอนุมัติ',
+      'กลับมาที่หน้านี้ กด "ตรวจสถานะอนุมัติ" แล้ว "ส่งไป Core" ภายใน 24 ชั่วโมง',
+    ],
+  }
 }
 
 // RBAC-404 ชื่อผู้ใช้เป้าหมาย ณ ตอนสร้างร่าง และร่างก่อน/หลังเมื่อเปลี่ยนเป้าหมาย (จาก audit ผู้ให้บริการของร่างนี้)
@@ -461,11 +498,25 @@ export async function createDraft(ctx: Context, body: Record<string, unknown>) {
     if (body.taxId !== undefined && body.taxId !== null && typeof body.taxId !== 'string') throw new HttpError('เลขภาษีต้องเป็นตัวเลข 13 หลัก')
     const taxId = typeof body.taxId === 'string' ? body.taxId.trim() : ''
     if (taxId && !/^\d{13}$/.test(taxId)) throw new HttpError('เลขภาษีต้องเป็นตัวเลข 13 หลัก')
+    // SVC-OPS-1229 แพ็ก 1 ลูกค้ายังไม่มีบัญชี Core: ระบุชื่อผู้ใช้ที่จะเชิญแทน userId (เลือกอย่างใดอย่างหนึ่ง) Core ออกลิงก์เชิญให้ตั้งรหัสผ่านเอง
+    const invite = body.firstSuperUser !== undefined && body.firstSuperUser !== null
+    if (invite && body.initialSuperUserId !== undefined && body.initialSuperUserId !== null && body.initialSuperUserId !== '') {
+      throw new HttpError('เลือกอย่างใดอย่างหนึ่ง: บัญชี Core ที่มีอยู่แล้ว หรือเชิญลูกค้าที่ยังไม่มีบัญชี')
+    }
     const payload = {
       companyName, ...(taxId ? { taxId } : {}), vatRate: vatRate(body.vatRate ?? '7'),
-      initialSuperUserId: validUuid(body.initialSuperUserId, 'บัญชี Core ของ Super User คนแรก'), confirmationRef, reason, approvalId,
+      ...(invite ? { firstSuperUser: firstSuperUserOf(body.firstSuperUser) } : { initialSuperUserId: validUuid(body.initialSuperUserId, 'บัญชี Core ของ Super User คนแรก') }),
+      confirmationRef, reason, approvalId,
     }
-    return insertDraft(ctx, { operation, tenantId: null, label: companyName, payload, approvalId, idempotencyKey }, confirmationRef, reason)
+    return insertAndRequest(ctx, { operation, tenantId: null, label: companyName, payload, approvalId, idempotencyKey }, confirmationRef, reason)
+  }
+
+  // SVC-OPS-1229 แพ็ก 1 ออกลิงก์เชิญ Super User คนแรกใหม่ (ลิงก์หาย/หมดอายุ) Core ตรวจว่ายังไม่มีผู้ตอบรับและบริษัทยังไม่มี Super User
+  if (operation === 'reissue_super_user_invite') {
+    const tenantId = validUuid(body.tenantId, 'บริษัท')
+    const detail = await tenantDetail(ctx, tenantId)
+    const payload = { confirmationRef, reason, approvalId }
+    return insertAndRequest(ctx, { operation, tenantId, label: detail.tenant.companyName || tenantId, payload, approvalId, idempotencyKey }, confirmationRef, reason)
   }
 
   if (operation === 'assign_super_user' || operation === 'revoke_super_user') {
@@ -483,9 +534,75 @@ export async function createDraft(ctx: Context, body: Record<string, unknown>) {
       action: operation === 'assign_super_user' ? 'assign' : 'revoke', userId,
       expectedRbacRevision: revision, confirmationRef, reason, approvalId,
     }
-    return insertDraft(ctx, { operation, tenantId, label: tenant.companyName || tenantId, payload, approvalId, idempotencyKey, target: targetDetail(member) }, confirmationRef, reason)
+    return insertAndRequest(ctx, { operation, tenantId, label: tenant.companyName || tenantId, payload, approvalId, idempotencyKey, target: targetDetail(member) }, confirmationRef, reason)
   }
   throw new HttpError('ไม่รู้จักประเภทคำขอ')
+}
+
+// ---------- SVC-OPS-1229 แพ็ก 1 ส่งร่างให้ผู้อนุมัติในหน้าอนุมัติของ Core ----------
+// ชื่อผู้ใช้กติกาเดียวกับ Core (ขึ้นต้นด้วยตัวอักษร/ตัวเลข ยาวไม่เกิน 32) ชื่อที่แสดงไม่เกิน 200 ตัว
+const usernamePattern = /^[A-Za-z0-9](?:[A-Za-z0-9_-]|[.](?=[A-Za-z0-9_-])|\/(?=[A-Za-z0-9_-])){0,31}$/
+export function firstSuperUserOf(value: unknown) {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+  if (!raw || Object.keys(raw).some((key) => key !== 'username' && key !== 'displayName')) throw new HttpError('ข้อมูลลูกค้าที่จะเชิญไม่ถูกต้อง')
+  const username = typeof raw.username === 'string' ? raw.username.trim() : ''
+  if (!usernamePattern.test(username)) throw new HttpError('ชื่อผู้ใช้ของลูกค้าต้องเป็นตัวอักษรอังกฤษหรือตัวเลข ยาวไม่เกิน 32 ตัว (ใช้ . _ - / คั่นได้)')
+  const displayName = requiredText(raw.displayName, 'ชื่อที่แสดงของลูกค้า', 200)
+  if (/[\u0000-\u001f\u007f]/.test(displayName)) throw new HttpError('ชื่อที่แสดงของลูกค้ามีอักขระที่ไม่อนุญาต')
+  return { username, displayName }
+}
+
+const approvalTarget = (operation: Operation) =>
+  operation === 'create_tenant' ? 'create' : operation === 'reissue_super_user_invite' ? 'invite-reissue' : 'super-user'
+
+// สร้างร่างแล้วส่งให้ผู้อนุมัติทันที ส่งไม่สำเร็จไม่ทำให้ร่างหาย (กด "ส่งให้ผู้อนุมัติอีกครั้ง" ได้)
+async function insertAndRequest(ctx: Context, input: DraftInput, confirmationRef: string, reason: string) {
+  const draft = await insertDraft(ctx, input, confirmationRef, reason)
+  const approvalRequest = await sendForApproval(ctx, draft.id)
+  return { ...draft, approvalRequest }
+}
+
+// Core ตรวจรูปแบบและคำนวณ digest เองจาก body เดียวกับที่จะส่งงานจริง (คีย์เดียวกัน) ส่งซ้ำได้ (Core คืนสถานะเดิม)
+// audit: approval_requested พร้อมผล (ไม่มี body/token)
+async function sendForApproval(ctx: Context, id: string): Promise<{ sent: boolean, message: string }> {
+  const row = await loadDraft(ctx.db, id)
+  const body = { target: approvalTarget(row.operation), ...(row.tenant_id ? { tenantId: row.tenant_id } : {}), request: row.payload }
+  let result: CoreResult | undefined
+  let message = ''
+  try {
+    result = await client(ctx).requestApproval({ sessionToken: ctx.token }, row.idempotency_key, body)
+  } catch (err) {
+    message = err instanceof CoreTransportError && err.code === 'TIMEOUT' ? 'Core ตอบช้าเกินกำหนด กดส่งให้ผู้อนุมัติอีกครั้ง' : 'เชื่อมต่อ Core ไม่ได้ กดส่งให้ผู้อนุมัติอีกครั้ง'
+  }
+  const sent = !!result && (result.status === 200 || result.status === 201)
+  if (result && !sent) {
+    const code = safeCode(result.body.code)
+    message = (code ? definitive[code] : '') || safeText(result.body.error) || 'Core ไม่รับคำขอนี้'
+  }
+  await record(ctx.db, ctx.staff, {
+    draftId: row.id, action: 'approval_requested', tenantId: row.tenant_id, requestId: result?.requestId,
+    outcome: sent ? 'sent' : 'failed', httpStatus: result?.status, detail: { code: result ? safeCode(result.body.code) ?? null : 'NETWORK' },
+  })
+  return { sent, message: sent ? 'ส่งให้ผู้อนุมัติแล้ว รอผู้อนุมัติตัดสินในหน้าอนุมัติของ Core' : message }
+}
+
+export async function requestApprovalAgain(ctx: Context, id: string) {
+  const row = await loadDraft(ctx.db, id)
+  await rejectIfStale(ctx, row, 'check')
+  if (row.status !== 'drafted' || row.maybe_sent) throw new HttpError('ส่งให้ผู้อนุมัติได้เฉพาะร่างที่ยังรออนุมัติ', 409)
+  const approvalRequest = await sendForApproval(ctx, row.id)
+  return { draft: publicDraft(await loadDraft(ctx.db, id)), approvalRequest }
+}
+
+// ลิงก์เชิญจากรหัสที่ Core ส่งครั้งเดียว: ไม่เก็บในร่าง/audit/log ส่งกลับใน response นี้เท่านั้น
+const inviteToken = /^[0-9a-f]{64}$/
+function invitationOf(body: Record<string, unknown>, base: URL | null) {
+  const token = body.invitationToken
+  if (typeof token !== 'string' || !inviteToken.test(token) || !base) return null
+  const first = record_(body.firstSuperUser)
+  const link = new URL(base)
+  link.hash = `invite=${token}`
+  return { link: link.toString(), username: safeText(first.username, 40), expiresAt: safeText(first.invitationExpiresAt, 40) || null }
 }
 
 // RBAC-404 ข้อ 4 / AC-10 เปลี่ยนผู้ใช้เป้าหมายของร่างแต่งตั้ง/ถอน: การอนุมัติผูกกับ body (digest) และ Idempotency-Key เดิม จึงแก้ร่างเดิมไม่ได้
@@ -524,7 +641,8 @@ export async function retargetDraft(ctx: Context, id: string, body: Record<strin
     return { draft: publicDraft(next), superseded: publicDraft(await loadDraft(tx, row.id)) }
   })
   if (!moved) throw new HttpError(expiredMessage, 409)
-  return moved
+  // SVC-OPS-1229 แพ็ก 1 ร่างใหม่ส่งให้ผู้อนุมัติทันทีเหมือนร่างที่สร้างใหม่
+  return { ...moved, approvalRequest: await sendForApproval(ctx, moved.draft.id) }
 }
 
 export function assertRetargetable(row: Pick<DraftRow, 'operation' | 'status' | 'maybe_sent' | 'tenant_id' | 'payload'>, userId: string) {
@@ -633,7 +751,11 @@ export function classify(result: CoreResult, hadSent: boolean): Outcome {
 
 function resultFields(body: Record<string, unknown>) {
   const allowed = ['tenantId', 'tenantCode', 'companyId', 'initialSuperUserId', 'userId', 'action', 'rbacMode', 'rbacRevision']
-  return Object.fromEntries(allowed.filter((key) => body[key] !== undefined && typeof body[key] !== 'object').map((key) => [key, body[key]]))
+  const fields = Object.fromEntries(allowed.filter((key) => body[key] !== undefined && typeof body[key] !== 'object').map((key) => [key, body[key]]))
+  // SVC-OPS-1229 แพ็ก 1 เก็บได้เฉพาะชื่อผู้ใช้ที่เชิญและวันหมดอายุลิงก์ (ไม่เก็บรหัส/ลิงก์เชิญ)
+  const first = record_(body.firstSuperUser)
+  if (typeof first.username === 'string') Object.assign(fields, { firstSuperUserUsername: safeText(first.username, 40), invitationExpiresAt: safeText(first.invitationExpiresAt, 40) || null })
+  return fields
 }
 
 // สถานะใหม่หลังได้ผลจาก Core: executed ชนะเสมอ ผลอื่นเขียนเฉพาะ attempt ล่าสุดที่ยังไม่ executed
@@ -645,6 +767,10 @@ export async function submitDraft(ctx: Context, id: string, body: Record<string,
   const confirmReason = reasonText(body.reason)
   const coreClient = client(ctx)
   const attemptId = randomUUID()
+  // SVC-OPS-1229 แพ็ก 1 ร่างที่ได้ลิงก์เชิญกลับมา: ตรวจที่อยู่หน้าจอ Core ก่อนส่ง ไม่ให้รหัสเชิญ (แสดงได้ครั้งเดียว) เสียเปล่า
+  const peek = await loadDraft(ctx.db, id)
+  const invites = peek.operation === 'reissue_super_user_invite' || !!peek.payload.firstSuperUser
+  const inviteBase = invites ? coreAppUrl() : null
 
   const draft = await ctx.db.transaction(async (tx) => {
     const row = await loadDraft(tx, id, true)
@@ -682,7 +808,9 @@ export async function submitDraft(ctx: Context, id: string, body: Record<string,
     const call = { sessionToken: ctx.token }
     result = draft.operation === 'create_tenant'
       ? await coreClient.createTenant(call, draft.idempotency_key, draft.payload)
-      : await coreClient.changeSuperUser(call, draft.tenant_id!, draft.idempotency_key, draft.payload)
+      : draft.operation === 'reissue_super_user_invite' // SVC-OPS-1229 แพ็ก 1
+        ? await coreClient.reissueFirstSuperUserInvite(call, draft.tenant_id!, draft.idempotency_key, draft.payload)
+        : await coreClient.changeSuperUser(call, draft.tenant_id!, draft.idempotency_key, draft.payload)
   } catch (err) {
     transport = err instanceof CoreTransportError ? err : new CoreTransportError('NETWORK', 'เชื่อมต่อ Core ไม่ได้')
   }
@@ -714,7 +842,16 @@ export async function submitDraft(ctx: Context, id: string, body: Record<string,
       draftId: draft.id, action: outcome.ok ? 'executed' : stale ? 'stale_result' : 'result', tenantId, attemptId, requestId: result?.requestId,
       outcome: outcome.status, httpStatus: result?.status, detail: { code: outcome.code ?? null, replay: result?.replay ?? false },
     })
-    return { draft: publicDraft(await loadDraft(tx, id)), ok: outcome.ok, message: outcome.ok ? (result?.replay ? 'Core คืนผลเดิมของรายการนี้ (replay)' : 'Core ดำเนินการแล้ว') : outcome.message }
+    // SVC-OPS-1229 แพ็ก 1 ลิงก์เชิญอยู่ในคำตอบนี้เท่านั้น ส่งซ้ำ (replay) Core ไม่คืนรหัส = ต้องสร้างร่างออกลิงก์ใหม่
+    const invitation = outcome.ok && result && invites ? invitationOf(result.body, inviteBase) : null
+    const lostLink = outcome.ok && invites && !invitation
+    return {
+      draft: publicDraft(await loadDraft(tx, id)), ok: outcome.ok,
+      message: outcome.ok
+        ? (lostLink ? 'Core คืนผลเดิมของรายการนี้ ลิงก์เชิญแสดงได้ครั้งเดียว ถ้าลิงก์หาย ให้สร้างร่างออกลิงก์เชิญใหม่' : result?.replay ? 'Core คืนผลเดิมของรายการนี้ (replay)' : 'Core ดำเนินการแล้ว')
+        : outcome.message,
+      ...(invitation ? { invitation } : {}),
+    }
   })
 }
 
@@ -743,7 +880,8 @@ export async function provisionGet(ctx: Context, path: string, params: URLSearch
 export async function provisionPost(ctx: Context, path: string, body: Record<string, unknown>) {
   requireProvisionOwner(ctx.staff)
   if (path === '/api/provision/drafts') return createDraft(ctx, body)
-  const action = /^\/api\/provision\/drafts\/([^/]+)\/(submit|cancel|check|retarget)$/.exec(path)
+  const action = /^\/api\/provision\/drafts\/([^/]+)\/(submit|cancel|check|retarget|request-approval)$/.exec(path)
+  if (action?.[2] === 'request-approval') return requestApprovalAgain(ctx, action[1]) // SVC-OPS-1229 แพ็ก 1
   if (action?.[2] === 'submit') return submitDraft(ctx, action[1], body)
   if (action?.[2] === 'cancel') return cancelDraft(ctx, action[1], body)
   if (action?.[2] === 'retarget') return retargetDraft(ctx, action[1], body)

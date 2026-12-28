@@ -38,13 +38,30 @@ export type CoreResult = {
 }
 export type TransportCode = 'TIMEOUT' | 'NETWORK' | 'CONFIG' | 'BAD_RESPONSE'
 
+// SVC-OPS-1229 แพ็ก 3 เหตุของการเชื่อมต่อล้ม (แยกจาก code เดิมเพื่อไม่กระทบผู้เรียกเดิม) ใช้บอกเหตุในหน้าสถานะระบบ
+export type TransportReason = 'REFUSED' | 'SERVER_CERT_EXPIRED' | 'SERVER_CERT_UNTRUSTED' | 'CLIENT_CERT_REJECTED' | 'RESET' | 'OTHER'
+
 export class CoreTransportError extends Error {
   readonly code: TransportCode
+  readonly reason: TransportReason | undefined
 
-  constructor(code: TransportCode, message: string) {
+  constructor(code: TransportCode, message: string, reason?: TransportReason) {
     super(message)
     this.code = code
+    this.reason = reason
   }
+}
+
+// SVC-OPS-1229 แพ็ก 3 จัดกลุ่มรหัส error ของ socket/TLS จาก Node (ไม่เก็บข้อความ/ใบรับรอง เฉพาะรหัส)
+export function transportReasonOf(err: unknown): TransportReason {
+  const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code: unknown }).code) : ''
+  if (code === 'ECONNREFUSED') return 'REFUSED'
+  if (code === 'CERT_HAS_EXPIRED' || code === 'CERT_NOT_YET_VALID') return 'SERVER_CERT_EXPIRED'
+  if (['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+    'UNABLE_TO_GET_ISSUER_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_REVOKED', 'CERT_UNTRUSTED', 'CERT_SIGNATURE_FAILURE'].includes(code)) return 'SERVER_CERT_UNTRUSTED'
+  if (/^ERR_SSL_(SSLV3|TLSV1|TLSV13)_ALERT_(BAD_CERTIFICATE|CERTIFICATE_EXPIRED|CERTIFICATE_REVOKED|UNKNOWN_CA|CERTIFICATE_REQUIRED|CERTIFICATE_UNKNOWN|UNSUPPORTED_CERTIFICATE|ACCESS_DENIED)$/.test(code)) return 'CLIENT_CERT_REJECTED'
+  if (code === 'ECONNRESET' || code === 'EPIPE') return 'RESET'
+  return 'OTHER'
 }
 
 export type CoreCall = { sessionToken: string, timeoutMs?: number }
@@ -162,6 +179,16 @@ export class CoreClient {
     return this.#send('tenants.super-users', 'POST', `/tenants/${this.#uuid(tenantId)}/super-users`, { timeoutMs: 20_000, ...call }, idempotencyKey, body)
   }
 
+  // SVC-OPS-1229 แพ็ก 1 ส่งร่างให้ผู้อนุมัติในหน้าอนุมัติของ Core (ไม่อนุมัติเอง) Idempotency-Key = คีย์เดียวกับที่ใช้ส่งงานจริง
+  async requestApproval(call: CoreCall, idempotencyKey: string, body: Record<string, unknown>) {
+    return this.#send('approval-requests.create', 'POST', '/approval-requests', { timeoutMs: 20_000, ...call }, idempotencyKey, body)
+  }
+
+  // SVC-OPS-1229 แพ็ก 1 ออกลิงก์เชิญ Super User คนแรกใหม่ (ผ่านการอนุมัติ) คำตอบมีรหัสเชิญใช้ครั้งเดียว ห้าม log/เก็บ
+  async reissueFirstSuperUserInvite(call: CoreCall, tenantId: string, idempotencyKey: string, body: Record<string, unknown>) {
+    return this.#send('tenants.first-super-user-invitations', 'POST', `/tenants/${this.#uuid(tenantId)}/first-super-user-invitations`, { timeoutMs: 20_000, ...call }, idempotencyKey, body)
+  }
+
   // CON-SUPPORT เข้าช่วยเหลือบริษัท (Core src/internal-api/support.ts) คำตอบ launch มี launchCode ใช้ครั้งเดียว ห้าม log/เก็บ
   async supportTenant(call: CoreCall, tenantId: string) {
     return this.#send('support.tenant', 'GET', `/support/tenants/${this.#uuid(tenantId)}`, call)
@@ -226,8 +253,26 @@ export class CoreClient {
     return this.#send(operation, 'POST', `/admin/users/${this.#uuid(userId)}/${action}`, call, undefined, body)
   }
 
+  // SVC-OPS-1229 แพ็ก 2 ออกลิงก์ตั้งรหัสผ่านใหม่ (Core ถือ token คืนรหัสครั้งเดียวในคำตอบนี้ ห้ามเก็บ/log)
+  // ทางตรง: customer_admin · ทางสองคน (เป้าหมายเป็น Super User): ผู้อนุมัติ customer_approver ส่ง requesterStaffId/serviceRequestId/notAfter
+  async adminUserPasswordResetLink(call: CoreCall, userId: string, body: Record<string, unknown>) {
+    return this.#send('admin.user-password-reset', 'POST', `/admin/users/${this.#uuid(userId)}/password-reset-links`, call, undefined, body)
+  }
+
   async adminSystem(call: CoreCall) {
     return this.#send('admin.system', 'GET', '/admin/system', { timeoutMs: 5_000, ...call })
+  }
+
+  // SVC-OPS-1229 แพ็ก 3 ค้นข้อผิดพลาด 5xx ของ Core (อ่านอย่างเดียว) เจ้าของ/support/customer_admin · Core ตรวจสิทธิ์ซ้ำและบันทึกการค้น
+  async adminErrors(call: CoreCall, query: Record<string, string | undefined>) {
+    const params = new URLSearchParams()
+    for (const key of ['requestId', 'tenant', 'from', 'to', 'cursor', 'limit']) if (query[key]) params.set(key, query[key]!)
+    return this.#send('admin.errors', 'GET', '/admin/errors' + (params.size ? `?${params}` : ''), { timeoutMs: 10_000, ...call })
+  }
+
+  // SVC-OPS-1229 แพ็ก 4 ความพร้อม/สุขภาพข้อมูลของบริษัท (อ่านอย่างเดียว) เจ้าของ/customer_admin · Core จำกัดงบ 4 วินาที บันทึกทุกการเรียก
+  async adminTenantDiagnostics(call: CoreCall, tenantId: string) {
+    return this.#send('admin.tenant-diagnostics', 'GET', `/admin/tenants/${this.#uuid(tenantId)}/diagnostics`, { timeoutMs: 10_000, ...call })
   }
 
   // Lead Lock 24 ธ.ค. HELP-CONTACT เรื่องที่ลูกค้าแจ้ง (Core src/internal-api/admin-helpdesk.ts) อ่าน/ตอบ: เจ้าของหรือสิทธิ์ support · ช่องทางติดต่อ: เจ้าของ
@@ -348,7 +393,7 @@ export class CoreClient {
           req.destroy()
           reject(new CoreTransportError('TIMEOUT', 'Core ตอบช้าเกินกำหนด'))
         })
-        req.on('error', (err) => reject(err instanceof CoreTransportError ? err : new CoreTransportError('NETWORK', 'เชื่อมต่อ Core ไม่ได้')))
+        req.on('error', (err) => reject(err instanceof CoreTransportError ? err : new CoreTransportError('NETWORK', 'เชื่อมต่อ Core ไม่ได้', transportReasonOf(err)))) // SVC-OPS-1229 แพ็ก 3 reason
         req.end(payload)
       })
       return result
