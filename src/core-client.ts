@@ -259,6 +259,16 @@ export class CoreClient {
     return this.#send('admin.user-password-reset', 'POST', `/admin/users/${this.#uuid(userId)}/password-reset-links`, call, undefined, body)
   }
 
+  // SVC-OPS-1229 แพ็ก 6 ส่งออกข้อมูลบริษัททั้งชุดตามคำขอสองคน (Core คืนรหัสลิงก์ครั้งเดียวในคำตอบนี้ ห้ามเก็บ/log) · ปิด/เปิดคืนใช้ adminTenantSuspension (close/reopen)
+  async adminTenantExport(call: CoreCall, tenantId: string, body: Record<string, unknown>) {
+    return this.#send('admin.tenant-export', 'POST', `/admin/tenants/${this.#uuid(tenantId)}/exports`, call, undefined, body)
+  }
+
+  // SVC-OPS-1229 แพ็ก 6 บริษัทที่ปิดแล้วครบกำหนดเก็บข้อมูล (อ่าน)
+  async adminTenantClosuresDue(call: CoreCall) {
+    return this.#send('admin.tenant-closures-due', 'GET', '/admin/tenant-closures/due', { timeoutMs: 5_000, ...call })
+  }
+
   async adminSystem(call: CoreCall) {
     return this.#send('admin.system', 'GET', '/admin/system', { timeoutMs: 5_000, ...call })
   }
@@ -273,6 +283,36 @@ export class CoreClient {
   // SVC-OPS-1229 แพ็ก 4 ความพร้อม/สุขภาพข้อมูลของบริษัท (อ่านอย่างเดียว) เจ้าของ/customer_admin · Core จำกัดงบ 4 วินาที บันทึกทุกการเรียก
   async adminTenantDiagnostics(call: CoreCall, tenantId: string) {
     return this.#send('admin.tenant-diagnostics', 'GET', `/admin/tenants/${this.#uuid(tenantId)}/diagnostics`, { timeoutMs: 10_000, ...call })
+  }
+
+  // SVC-OPS-1229 แพ็ก 5 แพ็กเกจ/การชำระ (Core admin-billing.ts) อ่าน: เจ้าของ/customer_admin/customer_approver เขียน: เจ้าของ/customer_admin · ถัง admin
+  async adminTenantSubscription(call: CoreCall, tenantId: string) {
+    return this.#send('admin.tenant-subscription', 'GET', `/admin/tenants/${this.#uuid(tenantId)}/subscription`, call)
+  }
+
+  async adminSetTenantSubscription(call: CoreCall, tenantId: string, body: Record<string, unknown>) {
+    return this.#send('admin.tenant-subscription-set', 'POST', `/admin/tenants/${this.#uuid(tenantId)}/subscription`, call, undefined, body)
+  }
+
+  async adminRecordTenantPayment(call: CoreCall, tenantId: string, body: Record<string, unknown>) {
+    return this.#send('admin.tenant-payment', 'POST', `/admin/tenants/${this.#uuid(tenantId)}/payments`, call, undefined, body)
+  }
+
+  async adminBillingAttention(call: CoreCall) {
+    return this.#send('admin.billing-attention', 'GET', '/admin/billing/attention', { timeoutMs: 5_000, ...call })
+  }
+
+  // SVC-OPS-1229 แพ็ก 5 ประกาศถึงลูกค้า (Core admin-announcements.ts) อ่าน: เจ้าของ/customer_admin/support เขียน: เจ้าของ/customer_admin · ถัง admin
+  async adminAnnouncements(call: CoreCall, state: 'current' | 'all') {
+    return this.#send('admin.announcements', 'GET', `/admin/announcements?state=${state}`, call)
+  }
+
+  async adminCreateAnnouncement(call: CoreCall, body: Record<string, unknown>) {
+    return this.#send('admin.announcement-create', 'POST', '/admin/announcements', call, undefined, body)
+  }
+
+  async adminCancelAnnouncement(call: CoreCall, announcementId: string, body: Record<string, unknown>) {
+    return this.#send('admin.announcement-cancel', 'POST', `/admin/announcements/${this.#uuid(announcementId)}/cancel`, call, undefined, body)
   }
 
   // Lead Lock 24 ธ.ค. HELP-CONTACT เรื่องที่ลูกค้าแจ้ง (Core src/internal-api/admin-helpdesk.ts) อ่าน/ตอบ: เจ้าของหรือสิทธิ์ support · ช่องทางติดต่อ: เจ้าของ

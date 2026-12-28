@@ -10,7 +10,9 @@ import { approverLinked, linkedMessage } from './linked.ts'
 import { afterLegacyDrain, legacyDrainedAt } from './legacy-drain.ts'
 import { helpdeskTodo } from './helpdesk.ts' // HELP-CONTACT
 import { coreSystem, opsStatus, opsTodo, refusalMessage, transportMessage } from './ops.ts' // SVC-OPS-1229 แพ็ก 3
+import { billingTodo } from './billing.ts' // SVC-OPS-1229 แพ็ก 5
 import { RESET_KIND, approveResetRequest, canIssueReset, issueResetLink, requestResetLink, resetLinkView, settleStuckResetRequests } from './password-reset.ts' // SVC-OPS-1229 แพ็ก 2
+import { EXPORT_KIND, approveExportRequest, closureView, retentionTodo, settleStuckExportRequests } from './exit.ts' // SVC-OPS-1229 แพ็ก 6
 
 // SVC-REDESIGN คอนโซลผู้ให้บริการใหม่ (docs/plan/artifact/SVC-REDESIGN/README.md ใน repo หลัก)
 // ภาพรวม · บริษัทลูกค้า (รายชื่อ/รายละเอียด/การใช้งาน/บันทึกการติดต่อ/ประวัติ/ระงับสองคน) · ผู้ใช้ทั้งระบบ · กล่องรออนุมัติ · สถานะระบบ
@@ -110,12 +112,16 @@ export async function overviewPage(ctx: Context) {
   if (helpdesk) items.splice(items.findIndex((item) => item.key === 'module_requests') + 1 || items.length, 0, helpdesk)
   // SVC-OPS-1229 แพ็ก 3 เตือนก่อนระบบล่ม (ใบรับรอง กุญแจค้นหา ขั้น schema งานประจำ) ขึ้นก่อนรายการอื่น ลิงก์ไปหน้าสถานะระบบ
   items.unshift(...await opsTodo(ctx))
+  // SVC-OPS-1229 แพ็ก 5 แพ็กเกจใกล้หมดอายุ 7 วัน / ค้างชำระ / ค้างเกิน 30 วัน (ชวนสร้างคำขอระงับ ไม่ระงับเอง) ลิงก์ไปหน้าแพ็กเกจ
+  items.push(...await billingTodo(ctx))
+  // SVC-OPS-1229 แพ็ก 6 บริษัทที่ปิดแล้วครบกำหนดเก็บข้อมูล 5 ปี (รายการ + checklist ตาม runbook ไม่มีปุ่มลบ) ลิงก์ไปหน้า #/exit
+  items.push(...await retentionTodo(ctx))
   const recent = await searchAudit(db, new URLSearchParams(owner ? { limit: '8' } : { limit: '8', staff: staff.id }))
   const value = core.value as Record<string, any> | null
   return {
     core: { connected: !!value, error: core.error },
     kpi: {
-      tenants: value ? { total: num(value.tenants?.total), active: num(value.tenants?.active), suspended: num(value.tenants?.suspended), new30d: num(value.tenants?.new30d) } : null,
+      tenants: value ? { total: num(value.tenants?.total), active: num(value.tenants?.active), suspended: num(value.tenants?.suspended), new30d: num(value.tenants?.new30d), closed: num(value.tenants?.closed) } : null, // closed: SVC-OPS-1229 แพ็ก 6
       users: value ? { total: num(value.users?.total), suspended: num(value.users?.suspended), online: num(value.users?.online) } : null,
       activeSupportSessions: value ? num(value.activeSupportSessions) : null,
       // FIX-1224-B (B-12) ออกลิงก์แล้วยังไม่เปิด แยกจากที่เปิดใช้อยู่จริง
@@ -134,7 +140,8 @@ function tenantItem(item: Record<string, unknown>) {
   const entitlements = (item.entitlements ?? {}) as Record<string, unknown>
   return {
     tenantId: idOf(item.tenantId), tenantCode: safeText(item.tenantCode, 32), companyName: safeText(item.companyName, 200),
-    createdAt: when(item.createdAt), status: item.status === 'suspended' ? 'suspended' : 'active', suspendedAt: when(item.suspendedAt),
+    // SVC-OPS-1229 แพ็ก 6 closed = ปิดแล้ว (เก็บข้อมูล 5 ปี)
+    createdAt: when(item.createdAt), status: item.status === 'suspended' ? 'suspended' : item.status === 'closed' ? 'closed' : 'active', suspendedAt: when(item.suspendedAt),
     // MOD-HR-1224 แสดงตามโมดูลเสริม HR (รวมเงินเดือน) และขนส่ง
     entitlements: Object.fromEntries(addonCodes.map((code) => [code, entitlements[code] === true])), activeMembers: num(item.activeMembers),
   }
@@ -163,6 +170,7 @@ function usageView(body: Record<string, any>) {
     documentsByMonth: Array.isArray(body.documentsByMonth)
       ? body.documentsByMonth.slice(0, 12).map((m: any) => ({ month: /^\d{4}-\d{2}$/.test(m?.month) ? m.month : '', count: num(m?.count) ?? 0 }))
       : null,
+    closure: closureView(body.closure), // SVC-OPS-1229 แพ็ก 6
     suspension: body.suspension ? {
       reason: safeText(body.suspension.reason, reasonMax), suspendedAt: when(body.suspension.suspendedAt),
       requestedBy: idOf(body.suspension.requestedBy), approvedBy: idOf(body.suspension.approvedBy),
@@ -182,12 +190,18 @@ export async function companyPage(ctx: Context, rawId: string) {
   if (ctx.core.client) await sweepAdminRequests(ctx)
   const { rows: open } = await ctx.db.query(
     `SELECT id, kind, reason, requester_id, requester_name, created_at, status, ${expiresAtSql} AS expires_at FROM dooldoo_service.admin_request
-     WHERE tenant_id = $1 AND status IN ('pending', 'approving', 'verifying') AND kind <> 'user_password_reset' ORDER BY created_at DESC LIMIT 1`, [id], // SVC-OPS-1229 แพ็ก 2
+     WHERE tenant_id = $1 AND status IN ('pending', 'approving', 'verifying') AND kind NOT IN ('user_password_reset', '${EXPORT_KIND}') ORDER BY created_at DESC LIMIT 1`, [id], // SVC-OPS-1229 แพ็ก 2 · แพ็ก 6 คำขอส่งออกแสดงแยก
+  )
+  // SVC-OPS-1229 แพ็ก 6 คำขอส่งออกข้อมูลที่ค้างของบริษัทนี้ (แสดงในส่วนปิดบริษัท/ส่งออก)
+  const { rows: openExport } = await ctx.db.query(
+    `SELECT id, reason, requester_id, requester_name, created_at, status, ${expiresAtSql} AS expires_at FROM dooldoo_service.admin_request
+     WHERE tenant_id = $1 AND status IN ('pending', 'approving', 'verifying') AND kind = '${EXPORT_KIND}' ORDER BY created_at DESC LIMIT 1`, [id],
   )
   const { rows: [notes] } = await ctx.db.query<{ n: number }>('SELECT count(*)::int AS n FROM dooldoo_service.company_note WHERE tenant_id = $1', [id])
   return {
     ...detail,
-    status: usage.value ? (usage.value.suspension ? 'suspended' : 'active') : 'unknown',
+    openExportRequest: openExport[0] ? { ...openExport[0], mine: openExport[0].requester_id === ctx.staff.id } : null, // SVC-OPS-1229 แพ็ก 6
+    status: usage.value ? (usage.value.suspension ? 'suspended' : usage.value.closure ? 'closed' : 'active') : 'unknown', // closed: SVC-OPS-1229 แพ็ก 6
     usage: usage.value, usageError: usage.error,
     openAdminRequest: open[0] ? { ...open[0], mine: open[0].requester_id === ctx.staff.id } : null,
     noteCount: notes.n,
@@ -260,14 +274,16 @@ const expiredMessage = `คำขอนี้หมดอายุแล้ว (
 const verifyingMessage = 'ยังไม่ทราบผลจาก Core ระบบกำลังตรวจสอบผล (ไม่ต้องกดอนุมัติซ้ำ) โหลดหน้ารออนุมัติอีกครั้งภายหลัง'
 
 type AdminRequestRow = {
-  id: string, kind: 'tenant_suspend' | 'tenant_resume' | 'user_password_reset', tenant_id: string, tenant_code: string, tenant_name: string, reason: string,
+  id: string, kind: 'tenant_suspend' | 'tenant_resume' | 'user_password_reset' | 'tenant_close' | 'tenant_reopen' | 'tenant_export', tenant_id: string, tenant_code: string, tenant_name: string, reason: string, // kind: แพ็ก 6
   requester_id: string, requester_name: string, status: string, approver_id: string | null, approver_name: string | null,
   decision_reason: string | null, decided_at: string | null, core_request_id: string | null, failure_code: string | null, created_at: string,
   expires_at?: string, core_not_after?: string | null, last_checked_at?: string | null, late_final?: boolean,
   user_id?: string | null, user_label?: string | null, // SVC-OPS-1229 แพ็ก 2 คำขอลิงก์ตั้งรหัสผ่าน
 }
 
-const actionOf = (row: AdminRequestRow) => row.kind === 'tenant_suspend' ? 'suspend' : 'resume'
+// SVC-OPS-1229 แพ็ก 6 tenant_close/tenant_reopen = action close/reopen ของเส้นทางระงับเดิมที่ Core · tenant_export ใช้แค่ชื่อ audit (tenant.export_*)
+const actionOf = (row: AdminRequestRow) => row.kind === 'tenant_suspend' ? 'suspend' : row.kind === 'tenant_close' ? 'close'
+  : row.kind === 'tenant_reopen' ? 'reopen' : row.kind === 'tenant_export' ? 'export' : 'resume'
 // audit ในนามคนที่เกี่ยวข้องกับคำขอ (ผู้ขอ/ผู้อนุมัติ) เมื่อระบบเป็นผู้ปิดคำขอ (หมดอายุ/ตรวจผลย้อนหลัง)
 const asStaff = (id: string, displayName: string) => ({ id, display_name: displayName }) as Staff
 const codeOf = (err: unknown) => err instanceof HttpError ? safeCode(/\(([A-Z0-9_]+)\)$/.exec(err.message)?.[1]) ?? 'REJECTED' : 'ERROR'
@@ -419,11 +435,12 @@ async function lateRecheck(ctx: Context) {
 export async function sweepAdminRequests(ctx: Context) {
   await expireStale(ctx)
   await settleStuckResetRequests(ctx, adminRequestLimits.settleMinutes) // SVC-OPS-1229 แพ็ก 2 ไม่ตรวจผลคำขอลิงก์กับ Core (ไม่มีใครถือลิงก์)
+  await settleStuckExportRequests(ctx, adminRequestLimits.settleMinutes) // SVC-OPS-1229 แพ็ก 6 เหตุผลเดียวกับลิงก์ตั้งรหัสผ่าน
   if (!ctx.core.client) return
   const { rows } = await ctx.db.query<{ id: string }>(
     `SELECT id FROM dooldoo_service.admin_request
      WHERE (status = 'verifying' OR (status = 'approving' AND updated_at <= now() - make_interval(mins => ${adminRequestLimits.settleMinutes})))
-       AND kind <> '${RESET_KIND}' -- SVC-OPS-1229 FIX-SEC2 L-1 คำขอลิงก์ไม่ใช้การตรวจผลของการระงับบริษัท
+       AND kind NOT IN ('${RESET_KIND}', '${EXPORT_KIND}') -- SVC-OPS-1229 FIX-SEC2 L-1 คำขอลิงก์ไม่ใช้การตรวจผลของการระงับบริษัท (แพ็ก 6 + ส่งออก)
      ORDER BY last_checked_at NULLS FIRST, updated_at LIMIT 10`,
   )
   for (const { id } of rows) await reconcileAdminRequest(ctx, id)
@@ -434,16 +451,19 @@ export async function createAdminRequest(ctx: Context, body: Record<string, unkn
   if (!canManageCustomers(ctx.staff)) await deny(ctx, 'tenant.request_denied', { tenant: idOf(body.tenantId), code: 'FORBIDDEN' }, 'ต้องมีสิทธิ์จัดการบัญชีลูกค้า')
   only(body, ['tenantId', 'action', 'reason'])
   const tenantId = uuid(body.tenantId, 'บริษัท').toLowerCase()
-  if (body.action !== 'suspend' && body.action !== 'resume') throw new HttpError('เลือก ระงับ หรือ เปิดใช้อีกครั้ง')
+  // SVC-OPS-1229 แพ็ก 6 close = ปิดบริษัท (ดู/ส่งออกได้ บันทึกไม่ได้ เก็บ 5 ปี) · reopen = เปิดบริษัทที่ปิดแล้วคืน
+  if (body.action !== 'suspend' && body.action !== 'resume' && body.action !== 'close' && body.action !== 'reopen') throw new HttpError('เลือก ระงับ เปิดใช้อีกครั้ง ปิดบริษัท หรือเปิดบริษัทคืน')
   const reason = reasonOf(body.reason)
   const { rows: [tenant] } = await ctx.db.query<{ tenant_code: string, tenant_name: string }>('SELECT tenant_code, tenant_name FROM dooldoo.tenant WHERE id = $1', [tenantId])
   if (!tenant) throw new HttpError('ไม่พบบริษัท', 404)
   const usage = await usageOf(ctx, tenantId)
   if (body.action === 'suspend' && usage.suspension) throw new HttpError('บริษัทนี้ถูกระงับอยู่แล้ว', 409)
   if (body.action === 'resume' && !usage.suspension) throw new HttpError('บริษัทนี้ไม่ได้ถูกระงับ', 409)
+  if (body.action === 'close' && usage.closure) throw new HttpError('บริษัทนี้ปิดอยู่แล้ว', 409) // SVC-OPS-1229 แพ็ก 6
+  if (body.action === 'reopen' && !usage.closure) throw new HttpError('บริษัทนี้ไม่ได้ปิดอยู่', 409) // SVC-OPS-1229 แพ็ก 6
   // คำขอเก่าที่หมดอายุไม่ขวางคำขอใหม่ (unique index นับ pending)
   await expireStale(ctx)
-  const kind = body.action === 'suspend' ? 'tenant_suspend' : 'tenant_resume'
+  const kind = `tenant_${body.action}` as 'tenant_suspend' | 'tenant_resume' | 'tenant_close' | 'tenant_reopen' // SVC-OPS-1229 แพ็ก 6
   // ON CONFLICT: คำขอเปิดค้างได้บริษัทละหนึ่ง (unique index service_admin_request_one_open) ไม่ให้ error ทำ transaction ของผู้เรียกล้ม
   // FIX3-1224-B (คิว + audit) สร้างคำขอกับ audit ในธุรกรรมเดียว
   const row = await ctx.db.transaction(async (tx) => {
@@ -463,6 +483,7 @@ export async function approveAdminRequest(ctx: Context, rawId: string) {
   if (!canApproveCustomers(ctx.staff)) await deny(ctx, 'tenant.approve_denied', { request: idOf(rawId), code: 'FORBIDDEN' }, 'ต้องมีสิทธิ์อนุมัติการระงับบริษัท')
   const row = await adminRequestOf(ctx, rawId)
   if (row.kind === RESET_KIND) return approveResetRequest(ctx, row, adminRequestLimits) // SVC-OPS-1229 แพ็ก 2
+  if (row.kind === EXPORT_KIND) return approveExportRequest(ctx, row, adminRequestLimits) // SVC-OPS-1229 แพ็ก 6
   if (row.requester_id === ctx.staff.id) {
     await deny(ctx, 'tenant.approve_denied', { tenant: row.tenant_id, request: row.id, code: 'SAME_PERSON' }, 'ผู้ขอและผู้อนุมัติต้องเป็นคนละคน')
   }
@@ -549,10 +570,10 @@ export async function approveAdminRequest(ctx: Context, rawId: string) {
 }
 
 // FIX3-1224-B (B-7 รอบ 3) ตอบจากสถานะและเลขอ้างอิงที่ commit แล้ว (ทั้งทางตรงและทางตรวจย้อนหลัง)
-async function committedAnswer(ctx: Context, id: string, action: 'suspend' | 'resume', extra: Record<string, unknown>) {
+async function committedAnswer(ctx: Context, id: string, action: string, extra: Record<string, unknown>) {
   const request = await adminRequestOf(ctx, id)
   if (request.status !== 'approved') throw new HttpError('คำขอถูกเปลี่ยนสถานะระหว่างอนุมัติ กรุณาโหลดใหม่', 409)
-  return { request, status: action === 'suspend' ? 'suspended' : 'active', requestId: request.core_request_id ?? null, ...extra }
+  return { request, status: action === 'suspend' ? 'suspended' : action === 'close' ? 'closed' : 'active', requestId: request.core_request_id ?? null, ...extra } // closed: แพ็ก 6
 }
 
 export async function rejectAdminRequest(ctx: Context, rawId: string, body: Record<string, unknown>) {

@@ -47,6 +47,10 @@ const kinds: Record<string, string> = { phone: 'โทรศัพท์', email
 const yes = (value: unknown) => value === true ? 'ใช่' : null
 const count = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0 ? String(value) : null
 const refOf = (value: unknown) => typeof value === 'string' && ref.test(value) ? value : null
+// SVC-OPS-1229 แพ็ก 5 วันที่ YYYY-MM-DD → วันที่ไทย (พ.ศ.) · ระดับประกาศ
+const thaiDay = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`))
+  ? new Date(`${value}T00:00:00Z`).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : null
+const noticeLevels: Record<string, string> = { info: 'ประกาศทั่วไป', warning: 'แจ้งเตือน', maintenance: 'แจ้งปิดปรับปรุง' }
 
 // ลำดับ = ลำดับที่แสดง · คีย์อื่นไม่แสดง
 const factRules: [key: string, label: string, format: (value: unknown) => string | null][] = [
@@ -77,6 +81,17 @@ const factRules: [key: string, label: string, format: (value: unknown) => string
   ['twoPerson', 'อนุมัติสองคน', yes],
   ['replacedLiveLink', 'ลิงก์เดิมที่ยังใช้ได้ถูกยกเลิก', yes],
   ['expiresAt', 'ลิงก์หมดอายุ', (v) => typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? new Date(v).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }) : null],
+  // SVC-OPS-1229 แพ็ก 5 แพ็กเกจ/การชำระ/ประกาศ (ไม่มีหมายเหตุหรือเนื้อความประกาศในบันทึก)
+  ['planName', 'แพ็กเกจ', auditText],
+  ['expiresOn', 'วันหมดอายุ', thaiDay],
+  ['amount', 'จำนวนเงิน', (v) => typeof v === 'string' && /^\d{1,12}(?:\.\d{1,2})?$/.test(v)
+    ? `${Number(v).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} บาท` : null],
+  ['coversFrom', 'งวดเริ่ม', thaiDay],
+  ['coversTo', 'งวดสิ้นสุด', thaiDay],
+  ['expiresAfter', 'วันหมดอายุหลังบันทึก', thaiDay],
+  ['level', 'ระดับประกาศ', (v) => typeof v === 'string' ? noticeLevels[v] ?? null : null],
+  ['tenantCount', 'จำนวนบริษัทเป้าหมาย', count],
+  ['coreRequestId', 'เลขอ้างอิงคำขอที่ Core', refOf],
 ]
 
 // detail ที่หน้าจอใช้สรุปบรรทัดเดียว (detailSummary ใน ui/src/admin.tsx) เท่านั้น

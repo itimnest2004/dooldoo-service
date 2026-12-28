@@ -15,6 +15,9 @@ import { consoleGet, consolePost } from './console.ts'
 import { helpdeskBodyLimit, helpdeskGet, helpdeskPost } from './helpdesk.ts' // Lead Lock 24 ธ.ค. HELP-CONTACT
 import { opsGet } from './ops.ts' // SVC-OPS-1229 แพ็ก 3 สถานะระบบ/ค้นข้อผิดพลาด (อ่านอย่างเดียว ไม่มีเส้นทาง POST)
 import { healthGet } from './health.ts' // SVC-OPS-1229 แพ็ก 4 ความพร้อม/สุขภาพข้อมูลรายบริษัท (อ่านอย่างเดียว ไม่มีเส้นทาง POST)
+import { billingGet, billingPost } from './billing.ts' // SVC-OPS-1229 แพ็ก 5 แพ็กเกจ/การชำระ
+import { noticeGet, noticePost } from './notice.ts' // SVC-OPS-1229 แพ็ก 5 ประกาศถึงลูกค้า
+import { exitGet, exitPost } from './exit.ts' // SVC-OPS-1229 แพ็ก 6 ส่งออกข้อมูลทั้งชุด/บริษัทครบกำหนดเก็บ
 import { bangkokTime, exportAuditCsv } from './report-export.ts'
 
 type Options = { origin: string, setupToken?: string, core?: CoreLink }
@@ -129,6 +132,19 @@ export function createService(db: Database, { origin, setupToken, core = { missi
           if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
           return send(res, found)
         }
+        // SVC-OPS-1229 แพ็ก 5 แพ็กเกจ/การชำระ และประกาศถึงลูกค้า (src/billing.ts, src/notice.ts ตรวจสิทธิ์ และ Core ตรวจซ้ำ)
+        if (path.startsWith('/api/billing/') || path.startsWith('/api/notice/')) {
+          const pack5 = { db, core, staff, token: rawSessionToken(req.headers.cookie) }
+          const found = path.startsWith('/api/billing/') ? await billingGet(pack5, path, url.searchParams) : await noticeGet(pack5, path, url.searchParams)
+          if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+          return send(res, found)
+        }
+        // SVC-OPS-1229 แพ็ก 6 บริษัทที่ปิดแล้วครบกำหนดเก็บ (src/exit.ts ตรวจสิทธิ์ และ Core ตรวจซ้ำ)
+        if (path.startsWith('/api/exit/')) {
+          const found = await exitGet({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path)
+          if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+          return send(res, found)
+        }
         if (path.startsWith('/api/provision/')) {
           const found = await provisionGet({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, url.searchParams)
           if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
@@ -220,6 +236,31 @@ export function createService(db: Database, { origin, setupToken, core = { missi
         if (typeof csrf !== 'string' || !equalSecret(csrf, staff.csrf_token)) throw new HttpError('โทเคนคำขอไม่ถูกต้อง', 403, 'CSRF_INVALID')
         requireActiveStaff(staff, 'POST', path)
         const found = await helpdeskPost({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, body)
+        if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+        return send(res, found)
+      }
+
+      if (path.startsWith('/api/billing/') || path.startsWith('/api/notice/')) {
+        // SVC-OPS-1229 แพ็ก 5 เหมือน console: ไม่ถือ transaction ระหว่างรอ Core ตรวจ session สด CSRF และบัญชีที่ต้องเปลี่ยนรหัสก่อน
+        const staff = await getSession(db, token)
+        if (!staff) throw new HttpError('กรุณาเข้าสู่ระบบ', 401)
+        const csrf = req.headers['x-csrf-token']
+        if (typeof csrf !== 'string' || !equalSecret(csrf, staff.csrf_token)) throw new HttpError('โทเคนคำขอไม่ถูกต้อง', 403, 'CSRF_INVALID')
+        requireActiveStaff(staff, 'POST', path)
+        const pack5 = { db, core, staff, token: rawSessionToken(req.headers.cookie) }
+        const found = path.startsWith('/api/billing/') ? await billingPost(pack5, path, body) : await noticePost(pack5, path, body)
+        if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
+        return send(res, found)
+      }
+
+      if (path.startsWith('/api/exit/')) {
+        // SVC-OPS-1229 แพ็ก 6 เหมือน console: ไม่ถือ transaction ระหว่างรอ Core ตรวจ session สด CSRF และบัญชีที่ต้องเปลี่ยนรหัสก่อน
+        const staff = await getSession(db, token)
+        if (!staff) throw new HttpError('กรุณาเข้าสู่ระบบ', 401)
+        const csrf = req.headers['x-csrf-token']
+        if (typeof csrf !== 'string' || !equalSecret(csrf, staff.csrf_token)) throw new HttpError('โทเคนคำขอไม่ถูกต้อง', 403, 'CSRF_INVALID')
+        requireActiveStaff(staff, 'POST', path)
+        const found = await exitPost({ db, core, staff, token: rawSessionToken(req.headers.cookie) }, path, body)
         if (found === undefined) throw new HttpError('ไม่พบเส้นทางนี้', 404)
         return send(res, found)
       }

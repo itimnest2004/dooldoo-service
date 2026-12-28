@@ -341,3 +341,31 @@ CREATE UNIQUE INDEX IF NOT EXISTS service_admin_request_one_open ON dooldoo_serv
   WHERE status IN ('pending', 'approving', 'verifying') AND kind IN ('tenant_suspend', 'tenant_resume');
 CREATE UNIQUE INDEX IF NOT EXISTS service_admin_request_user_open ON dooldoo_service.admin_request (user_id)
   WHERE status IN ('pending', 'approving', 'verifying') AND kind = 'user_password_reset';
+
+-- SVC-OPS-1229 แพ็ก 6 รันซ้ำได้ ฐานใหม่และฐานเดิมได้ผลเดียวกัน (docs/plan/artifact/SVC-OPS-1229/PACK-6.md ใน repo หลัก)
+--   tenant_close / tenant_reopen = ปิดบริษัท (ลูกค้าดู/ส่งออกได้ บันทึกไม่ได้ เก็บข้อมูล 5 ปี) และเปิดคืน ใช้กลไกสองคนและการตรวจผลเดียวกับระงับ/เปิด
+--   tenant_export = ส่งออกข้อมูลบริษัททั้งชุดตามคำขอของเจ้าหน้าที่ (ผู้อนุมัติ customer_approver คนละคน) ลิงก์แสดงครั้งเดียวในคำตอบการอนุมัติ
+--     ไม่เก็บลิงก์/รหัส/ไฟล์ในตารางใดของ Service (ไฟล์สร้างที่ Core ตอนผู้ถือลิงก์ดาวน์โหลด)
+--   คำขอค้างของบริษัท: ระงับ/เปิด/ปิด/เปิดคืน รวมกันบริษัทละหนึ่ง · คำขอส่งออกค้างได้บริษัทละหนึ่งแยกต่างหาก
+DO $$
+DECLARE c record;
+BEGIN
+  FOR c IN SELECT conname FROM pg_constraint WHERE conrelid = 'dooldoo_service.admin_request'::regclass AND contype = 'c'
+             AND pg_get_constraintdef(oid) LIKE '%user_password_reset%' AND pg_get_constraintdef(oid) LIKE '%tenant_suspend%'
+             AND pg_get_constraintdef(oid) NOT LIKE '%tenant_export%' AND pg_get_constraintdef(oid) NOT LIKE '%user_id%' LOOP
+    EXECUTE format('ALTER TABLE dooldoo_service.admin_request DROP CONSTRAINT %I', c.conname);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'dooldoo_service.admin_request'::regclass AND conname = 'admin_request_kind_check') THEN
+    ALTER TABLE dooldoo_service.admin_request ADD CONSTRAINT admin_request_kind_check
+      CHECK (kind IN ('tenant_suspend', 'tenant_resume', 'user_password_reset', 'tenant_close', 'tenant_reopen', 'tenant_export'));
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'dooldoo_service' AND indexname = 'service_admin_request_one_open'
+             AND indexdef NOT LIKE '%tenant_close%') THEN
+    DROP INDEX dooldoo_service.service_admin_request_one_open;
+  END IF;
+END
+$$;
+CREATE UNIQUE INDEX IF NOT EXISTS service_admin_request_one_open ON dooldoo_service.admin_request (tenant_id)
+  WHERE status IN ('pending', 'approving', 'verifying') AND kind IN ('tenant_suspend', 'tenant_resume', 'tenant_close', 'tenant_reopen');
+CREATE UNIQUE INDEX IF NOT EXISTS service_admin_request_export_open ON dooldoo_service.admin_request (tenant_id)
+  WHERE status IN ('pending', 'approving', 'verifying') AND kind = 'tenant_export';

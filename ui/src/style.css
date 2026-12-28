@@ -690,3 +690,15 @@ dialog { width: min(520px, calc(100% - 2rem)); }
 [data-ops-summary] { margin-bottom: .75rem; }
 .filter-bar label.date { flex: 1 1 13rem; }
 .todo li[data-level="error"] .count { background: var(--bad); color: #fff; }
+
+/* SVC-OPS-1229 แพ็ก 5 แพ็กเกจและการชำระ / ประกาศถึงลูกค้า (ข้อความประกาศแสดงเป็นตัวอักษรล้วน คงการขึ้นบรรทัด) */
+.notice-list { display: grid; gap: .75rem; }
+.notice-item { display: grid; gap: .6rem; padding: .9rem 1rem; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.notice-item[data-state="ended"], .notice-item[data-state="cancelled"] { background: #fafafa; }
+.notice-title { overflow-wrap: anywhere; }
+.notice-body { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.notice-preview { display: grid; gap: .3rem; padding: .75rem .9rem; border: 1px solid var(--line); border-left-width: 4px; border-radius: var(--radius-sm); }
+.notice-preview.level-warning { border-left-color: #d08a00; }
+.notice-preview.level-maintenance { border-left-color: var(--bad); }
+.notice-preview.level-info { border-left-color: var(--primary); }
+dialog.wide { width: min(720px, calc(100vw - 2rem)); }

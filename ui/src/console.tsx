@@ -7,8 +7,10 @@ import { AuditRows, formatDate, permissionHints, permissionLabels, type AuditIte
 import { TenantMembers, type Member } from './members.tsx'
 import { SupportAccessPanel } from './support.tsx'
 import { OpsChecks, opsTodoIcons, type OpsCheck } from './ops.tsx' // SVC-OPS-1229 แพ็ก 3
+import { billingTodoIcons } from './billing.tsx' // SVC-OPS-1229 แพ็ก 5
 import { CompanyHealth } from './company-health.tsx' // SVC-OPS-1229 แพ็ก 4
 import { ResetLinkOnce, type ResetLink } from './reset-link.tsx' // SVC-OPS-1229 แพ็ก 2
+import { ExitPanel, ExportLinkOnce, exitTodoIcons, type Closure, type ExportLink } from './exit.tsx' // SVC-OPS-1229 แพ็ก 6
 
 // SVC-REDESIGN หน้าจอคอนโซลผู้ให้บริการแบบใหม่ (แถบข้าง + หน้าแยก) ใช้ส่วนประกอบเดิม: ConfirmDialog (CON-UIFIX), TenantMembers,
 // SupportAccessPanel, AuditRows · ปุ่มที่ต้องมีสิทธิ์แสดงเฉพาะผู้มีสิทธิ์ (server ตรวจซ้ำทุกคำขอ)
@@ -108,6 +110,7 @@ function LoadError({ error, onRetry }: { error: string, onRetry: () => void }) {
 function StatusChip({ status }: { status: string }) {
   if (status === 'suspended') return <Chip tone="bad">ระงับอยู่</Chip>
   if (status === 'active') return <Chip tone="allowed">ใช้งาน</Chip>
+  if (status === 'closed') return <Chip tone="denied">ปิดแล้ว</Chip> // SVC-OPS-1229 แพ็ก 6 ดู/ส่งออกได้ บันทึกไม่ได้
   return <Chip tone="pending">ไม่ทราบสถานะ</Chip>
 }
 
@@ -182,7 +185,7 @@ export function OverviewPage({ ctx }: { ctx: ConsoleCtx }) {
           <div className="panel-head"><h2 id="todo-title">สิ่งที่ต้องทำ</h2><span className="meta">{data.todo.length ? `${data.todo.length} เรื่อง` : ''}</span></div>
           {data.todo.length === 0 ? <EmptyState icon="check" title="ไม่มีงานค้าง" hint="คำขอใหม่จากลูกค้าและเพื่อนร่วมทีมจะขึ้นที่นี่" />
             : <ul className="todo">{data.todo.map((item) => <li key={item.key} data-level={item.level}><a href={item.href}>
-              <span className="todo-icon"><Icon name={todoIcons[item.key] ?? opsTodoIcons[item.key] ?? 'inbox'} size={18} /></span>
+              <span className="todo-icon"><Icon name={todoIcons[item.key] ?? opsTodoIcons[item.key] ?? billingTodoIcons[item.key] ?? exitTodoIcons[item.key] ?? 'inbox'} size={18} /></span>{/* exitTodoIcons: SVC-OPS-1229 แพ็ก 6 */}
               <span className="todo-label">{item.label}</span>
               <span className="count alert">{item.count}</span>
               <Icon name="arrow" size={16} />
@@ -314,19 +317,22 @@ type Usage = {
   members: { active: number | null, suspended: number | null, removed: number | null }, lastActivityAt: string | null, openSessions: number | null,
   lastDocumentAt: string | null, documentsByMonth: { month: string, count: number }[] | null,
   suspension: { reason: string, suspendedAt: string | null, requestedBy: string | null, approvedBy: string | null } | null,
+  closure?: Closure | null, // SVC-OPS-1229 แพ็ก 6
 }
 type CompanyPageData = {
   company: { id: string, tenant_code: string, tenant_name: string, created_at: string | null }
   modules: { module_code: ModuleCode, granted: boolean, granted_by: string | null, granted_at: string | null, revoked_at: string | null, note: string | null }[]
   requests: { id: string, module_code: AddonCode, requested_at: string, message: string | null, requested_by_name: string | null }[]
-  status: 'active' | 'suspended' | 'unknown', usage: Usage | null, usageError: string | null
+  status: 'active' | 'suspended' | 'closed' | 'unknown', usage: Usage | null, usageError: string | null // closed: SVC-OPS-1229 แพ็ก 6
   openAdminRequest: { id: string, kind: string, reason: string, requester_name: string, created_at: string, mine: boolean, status?: string, expires_at?: string | null } | null
+  openExportRequest?: { id: string, reason: string, requester_name: string, created_at: string, mine: boolean, status?: string, expires_at?: string | null } | null // SVC-OPS-1229 แพ็ก 6
   noteCount: number
   can: { requestSuspension: boolean, approveSuspension: boolean, support: boolean, provision: boolean, readUsers: boolean }
 }
 const companyTabs = [
   ['info', 'ข้อมูลบริษัท'], ['users', 'ผู้ใช้'], ['modules', 'โมดูล'], ['usage', 'การใช้งาน'], ['support', 'ช่วยเหลือ'], ['notes', 'บันทึกการติดต่อ'], ['history', 'ประวัติ'],
   ['health', 'ความพร้อม/ตรวจข้อมูล'], // SVC-OPS-1229 แพ็ก 4
+  ['exit', 'ปิดบริษัท/ส่งออก'], // SVC-OPS-1229 แพ็ก 6
 ] as const
 type CompanyTab = (typeof companyTabs)[number][0]
 
@@ -386,13 +392,15 @@ export function CompanyPage({ ctx, id, tab }: { ctx: ConsoleCtx, id: string, tab
     {actError && <Alert tone="error" onClose={() => setActError('')}>{actError}</Alert>}
     {suspended && data.usage?.suspension && <div className="callout danger-callout" role="status"><Icon name="ban" /><span><strong>บริษัทนี้ถูกระงับตั้งแต่ {formatDate(data.usage.suspension.suspendedAt, true)}</strong>
       <p>เหตุผล: {data.usage.suspension.reason} · ผู้ใช้ของบริษัทเข้าระบบไม่ได้จนกว่าจะเปิดใช้อีกครั้ง</p></span></div>}
+    {data.usage?.closure && <div className="callout warn" role="status"><Icon name="ban" /><span><strong>บริษัทนี้ปิดแล้ว เก็บข้อมูลถึงวันที่ {formatDate(`${data.usage.closure.retainUntil}T12:00:00+07:00`)}</strong>
+      <p>ผู้ใช้เข้าระบบ ดู และส่งออกข้อมูลได้ แต่บันทึกหรือแก้ไขไม่ได้ · ดูรายละเอียดที่แท็บ <a href={`#/companies/${company.id}/exit`}>ปิดบริษัท/ส่งออก</a></p></span></div>}{/* SVC-OPS-1229 แพ็ก 6 */}
     {data.openAdminRequest && (data.openAdminRequest.status === 'verifying' || data.openAdminRequest.status === 'approving'
       ? <div className="callout warn" role="status"><Icon name="clock" /><span>
-        <strong>{data.openAdminRequest.kind === 'tenant_suspend' ? 'คำขอระงับบริษัทนี้: กำลังตรวจสอบผล' : 'คำขอเปิดใช้บริษัทนี้: กำลังตรวจสอบผล'}</strong>
+        <strong>{data.openAdminRequest.kind === 'tenant_suspend' ? 'คำขอระงับบริษัทนี้: กำลังตรวจสอบผล' : data.openAdminRequest.kind === 'tenant_close' ? 'คำขอปิดบริษัทนี้: กำลังตรวจสอบผล' : data.openAdminRequest.kind === 'tenant_reopen' ? 'คำขอเปิดบริษัทนี้คืน: กำลังตรวจสอบผล' : 'คำขอเปิดใช้บริษัทนี้: กำลังตรวจสอบผล'}</strong>{/* close/reopen: SVC-OPS-1229 แพ็ก 6 */}
         <p>ส่งคำสั่งไป Core แล้วแต่ยังไม่ได้รับผลยืนยัน ระบบกำลังตรวจสถานะบริษัทจาก Core ให้เอง ไม่ต้องส่งคำขอซ้ำ</p></span>
         <span className="callout-actions"><a className="btn" href="#/approvals">ไปที่รออนุมัติ</a></span></div>
       : <div className="callout" role="status"><Icon name="clock" /><span>
-        <strong>{data.openAdminRequest.kind === 'tenant_suspend' ? 'มีคำขอระงับบริษัทนี้รออนุมัติ' : 'มีคำขอเปิดใช้บริษัทนี้รออนุมัติ'}</strong>
+        <strong>{data.openAdminRequest.kind === 'tenant_suspend' ? 'มีคำขอระงับบริษัทนี้รออนุมัติ' : data.openAdminRequest.kind === 'tenant_close' ? 'มีคำขอปิดบริษัทนี้รออนุมัติ' : data.openAdminRequest.kind === 'tenant_reopen' ? 'มีคำขอเปิดบริษัทนี้คืนรออนุมัติ' : 'มีคำขอเปิดใช้บริษัทนี้รออนุมัติ'}</strong>{/* close/reopen: SVC-OPS-1229 แพ็ก 6 */}
         <p>โดย {data.openAdminRequest.requester_name} · {ago(data.openAdminRequest.created_at)} · เหตุผล “{data.openAdminRequest.reason}”
           {data.openAdminRequest.expires_at && <> · หมดอายุ {formatDate(data.openAdminRequest.expires_at, true)} ถ้ายังไม่มีผู้อนุมัติ</>}</p></span>
         <span className="callout-actions">{data.openAdminRequest.mine ? <button type="button" className="btn" disabled={busy} onClick={cancelOpen}>ยกเลิกคำขอ</button>
@@ -414,6 +422,7 @@ export function CompanyPage({ ctx, id, tab }: { ctx: ConsoleCtx, id: string, tab
       {current === 'notes' && <CompanyNotes ctx={ctx} tenantId={company.id} onAdded={() => void reload()} />}
       {current === 'history' && <CompanyHistory ctx={ctx} tenantId={company.id} />}
       {current === 'health' && <CompanyHealth ctx={ctx} tenantId={company.id} companyName={company.tenant_name} canSupportTab={data.can.support} />}{/* SVC-OPS-1229 แพ็ก 4 */}
+      {current === 'exit' && <ExitPanel ctx={ctx} data={data} onChanged={() => void reload()} />}{/* SVC-OPS-1229 แพ็ก 6 */}
     </section>
     <ConfirmDialog state={confirm} onClose={() => setConfirm(undefined)} />
   </>
@@ -761,6 +770,10 @@ const approvalTypes: Record<string, { label: string, what: (item: { tenantName: 
   revoke_super_user: { label: 'ถอน Super User', what: (i) => `ถอน Super User ของ ${i.tenantName}`, group: 'provision' },
   reissue_super_user_invite: { label: 'ออกลิงก์เชิญ Super User ใหม่', what: (i) => `ออกลิงก์เชิญ Super User คนแรกของ ${i.tenantName} ใหม่`, group: 'provision' }, // SVC-OPS-1229 แพ็ก 1
   user_password_reset: { label: 'ลิงก์ตั้งรหัสผ่านใหม่', what: (i) => `ออกลิงก์ตั้งรหัสผ่านใหม่ให้ ${i.userLabel ?? 'ผู้ใช้'} (Super User ของ ${i.tenantName})`, group: 'user' }, // SVC-OPS-1229 แพ็ก 2
+  // SVC-OPS-1229 แพ็ก 6
+  tenant_close: { label: 'ปิดบริษัท', what: (i) => `ปิด ${i.tenantName} (ดู/ส่งออกได้ บันทึกไม่ได้ เก็บข้อมูล 5 ปี)`, group: 'tenant' },
+  tenant_reopen: { label: 'เปิดบริษัทคืน', what: (i) => `เปิด ${i.tenantName} ที่ปิดแล้วให้บันทึกได้อีกครั้ง`, group: 'tenant' },
+  tenant_export: { label: 'ส่งออกข้อมูลทั้งชุด', what: (i) => `ออกลิงก์ดาวน์โหลดข้อมูลทั้งชุดของ ${i.tenantName}`, group: 'tenant' },
 }
 const historyStatus: Record<string, [string, 'allowed' | 'denied' | 'bad' | 'pending']> = {
   approved: ['อนุมัติแล้ว', 'allowed'], launched: ['อนุมัติและเข้าแล้ว', 'allowed'], launching: ['อนุมัติแล้ว', 'allowed'], rejected: ['ไม่อนุมัติ', 'bad'],
@@ -785,6 +798,7 @@ export function ApprovalsPage({ ctx }: { ctx: ConsoleCtx }) {
   const { busy, run } = useAct(ctx, setActError)
   const done = (ok: unknown) => { if (ok) void reload() }
   const [issued, setIssued] = useState<{ link: ResetLink, who: string }>() // SVC-OPS-1229 แพ็ก 2 ลิงก์จากการอนุมัติ (แสดงครั้งเดียว)
+  const [exportIssued, setExportIssued] = useState<{ link: ExportLink, company: string }>() // SVC-OPS-1229 แพ็ก 6
 
   function approve(item: ApprovalItem) {
     const info = approvalTypes[item.type]
@@ -798,9 +812,20 @@ export function ApprovalsPage({ ctx }: { ctx: ConsoleCtx }) {
         done(got)
       }),
     })
+    if (item.type === 'tenant_export') return setConfirm({ // SVC-OPS-1229 แพ็ก 6 ลิงก์ดาวน์โหลดแสดงครั้งเดียวกับผู้อนุมัติ
+      title: `อนุมัติ: ${info.label}?`, tone: 'primary', confirmLabel: 'อนุมัติและออกลิงก์',
+      description: 'ลิงก์แสดงครั้งเดียวกับคุณ ใช้ได้ภายใน 24 ชั่วโมง ไม่เกิน 3 ครั้ง ระบบไม่เก็บไฟล์และไม่เก็บลิงก์ ส่งให้ลูกค้าเองทางช่องทางที่ยืนยันตัวตนแล้ว',
+      details: [{ label: 'เรื่อง', value: info.what(item) }, { label: 'ผู้ขอ', value: item.requesterName }, { label: 'เหตุผล', value: `“${item.reason}”` }],
+      onConfirm: () => void run<ExportLink>(`/console/admin-requests/${item.id}/approve`, {}, 'อนุมัติแล้ว').then((got) => {
+        if (got?.link) setExportIssued({ link: got, company: item.tenantName ?? '' })
+        done(got)
+      }),
+    })
     setConfirm({
-      title: `อนุมัติ: ${info.label}?`, tone: item.type === 'tenant_suspend' ? 'danger' : 'primary', confirmLabel: 'อนุมัติ',
+      title: `อนุมัติ: ${info.label}?`, tone: item.type === 'tenant_suspend' || item.type === 'tenant_close' ? 'danger' : 'primary', confirmLabel: 'อนุมัติ', // tenant_close: แพ็ก 6
       description: item.type === 'tenant_suspend' ? 'ผู้ใช้ทุกคนของบริษัทจะถูกออกจากระบบทันทีและเข้าไม่ได้จนกว่าจะเปิดคืน'
+        : item.type === 'tenant_close' ? 'ผู้ใช้ยังเข้าระบบ ดู และส่งออกข้อมูลได้ แต่บันทึกหรือแก้ไขไม่ได้ทันที เก็บข้อมูล 5 ปีนับจากวันนี้ คำเชิญที่ยังไม่ได้ใช้จะถูกยกเลิก' // SVC-OPS-1229 แพ็ก 6
+        : item.type === 'tenant_reopen' ? 'ผู้ใช้ของบริษัทบันทึกและแก้ไขข้อมูลได้อีกครั้งทันที' // SVC-OPS-1229 แพ็ก 6
         : support ? `${item.requesterName} จะเข้าบริษัทได้ภายในเวลาที่ขอ หลังกดเข้าเอง` : 'ผู้ใช้ของบริษัทเข้าระบบได้อีกครั้งทันที',
       details: [{ label: 'เรื่อง', value: info.what(item) }, { label: 'ผู้ขอ', value: item.requesterName }, { label: 'เหตุผล', value: `“${item.reason}”` },
         ...(support ? [{ label: 'ขอบเขต', value: `${item.detail?.scope === 'edit' ? 'แก้ไขได้' : 'ดูอย่างเดียว'} · ${item.detail?.minutes} นาที` }] : [])],
@@ -835,7 +860,7 @@ export function ApprovalsPage({ ctx }: { ctx: ConsoleCtx }) {
     {!data && loading && <Skeleton rows={4} />}
     {data && <>
       <div className="seg" role="radiogroup" aria-label="กรองประเภทคำขอ">
-        {([['all', 'ทั้งหมด', data.items.length], ['tenant', 'ระงับ/เปิดบริษัท', count('tenant')], ['user', 'ลิงก์ตั้งรหัสผ่าน', count('user')], ['support', 'ช่วยเหลือฉุกเฉิน', count('support')],
+        {([['all', 'ทั้งหมด', data.items.length], ['tenant', 'ระงับ/ปิด/ส่งออกบริษัท', count('tenant')], ['user', 'ลิงก์ตั้งรหัสผ่าน', count('user')], ['support', 'ช่วยเหลือฉุกเฉิน', count('support')],
           ...(data.can.owner ? [['provision', 'สร้างบริษัท/Super User', count('provision')]] : [])] as [typeof filter, string, number][]).map(([key, label, c]) =>
           <button key={key} type="button" role="radio" aria-checked={filter === key} onClick={() => setFilter(key)}>{label} <span className="count">{c}</span></button>)}
       </div>
@@ -891,6 +916,7 @@ export function ApprovalsPage({ ctx }: { ctx: ConsoleCtx }) {
     </>}
     <ConfirmDialog state={confirm} onClose={() => setConfirm(undefined)} />
     {issued && <ResetLinkOnce issued={issued.link} who={issued.who} onClose={() => setIssued(undefined)} />}
+    {exportIssued && <ExportLinkOnce issued={exportIssued.link} company={exportIssued.company} onClose={() => setExportIssued(undefined)} />}{/* SVC-OPS-1229 แพ็ก 6 */}
   </>
 }
 

@@ -11,6 +11,9 @@ import {
 } from './console.tsx'
 import { ContactSettingsPage, HelpdeskPage, canHelpdesk } from './helpdesk.tsx' // HELP-CONTACT
 import { ErrorsPage, canReadErrors } from './ops.tsx' // SVC-OPS-1229 แพ็ก 3
+import { BillingPage, canReadBilling } from './billing.tsx' // SVC-OPS-1229 แพ็ก 5
+import { NoticePage, canReadNotice } from './notice.tsx' // SVC-OPS-1229 แพ็ก 5
+import { ExitDuePage, canReadExit } from './exit.tsx' // SVC-OPS-1229 แพ็ก 6
 import './style.css'
 
 type Session = { staff: null, setup: boolean } | { staff: Staff, csrf: string }
@@ -158,6 +161,9 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
     { label: 'ลูกค้า', items: [
       { id: 'companies', label: 'บริษัทลูกค้า', icon: 'building' },
       ...(canReadUsers(staff) ? [{ id: 'users', label: 'ผู้ใช้ทั้งระบบ', icon: 'users' as const }] : []),
+      ...(canReadBilling(staff) ? [{ id: 'billing', label: 'แพ็กเกจและการชำระ', icon: 'chart' as const }] : []), // SVC-OPS-1229 แพ็ก 5
+      ...(canReadNotice(staff) ? [{ id: 'notice', label: 'ประกาศถึงลูกค้า', icon: 'note' as const }] : []), // SVC-OPS-1229 แพ็ก 5
+      ...(canReadExit(staff) ? [{ id: 'exit', label: 'บริษัทครบกำหนดเก็บข้อมูล', icon: 'clock' as const }] : []), // SVC-OPS-1229 แพ็ก 6
       ...(owner ? [{ id: 'provision', label: 'สร้างบริษัท / Super User', icon: 'shield' as const }] : []),
     ] },
     { label: 'ระบบและทีม', items: [
@@ -221,6 +227,9 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
         </>}
         {page === 'system' && <SystemPage ctx={ctx} />}
         {page === 'errors' && <ErrorsPage ctx={ctx} />}{/* SVC-OPS-1229 แพ็ก 3 */}
+        {page === 'billing' && <BillingPage ctx={ctx} id={route.id} />}{/* SVC-OPS-1229 แพ็ก 5 */}
+        {page === 'notice' && <NoticePage ctx={ctx} />}{/* SVC-OPS-1229 แพ็ก 5 */}
+        {page === 'exit' && <ExitDuePage ctx={ctx} />}{/* SVC-OPS-1229 แพ็ก 6 */}
         {page === 'helpdesk' && <HelpdeskPage key={`${route.id}|${route.params.get('tenant') ?? ''}`} ctx={ctx} id={route.id} params={route.params} />}
         {page === 'contact' && owner && <ContactSettingsPage ctx={ctx} />}
         {page === 'missing' && <>

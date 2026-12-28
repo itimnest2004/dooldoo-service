@@ -44,4 +44,23 @@ export const actionLabels: Record<string, string> = {
   'user.password_reset_approve_denied': 'อนุมัติลิงก์ตั้งรหัสผ่านใหม่ถูกปฏิเสธ', 'user.password_reset_failed': 'ออกลิงก์ตั้งรหัสผ่านใหม่ (อนุมัติแล้ว) ไม่สำเร็จ',
   'user.password_reset_reject': 'ปฏิเสธคำขอลิงก์ตั้งรหัสผ่านใหม่', 'user.password_reset_cancel': 'ยกเลิกคำขอลิงก์ตั้งรหัสผ่านใหม่',
   'user.password_reset_expired': 'คำขอลิงก์ตั้งรหัสผ่านใหม่หมดอายุ',
+  // SVC-OPS-1229 แพ็ก 6 ปิดบริษัท/เปิดคืน (สองคน) และส่งออกข้อมูลบริษัททั้งชุด (บันทึกไม่มีลิงก์)
+  'tenant.close_request': 'ขอปิดบริษัท', 'tenant.reopen_request': 'ขอเปิดบริษัทที่ปิดแล้วคืน',
+  'tenant.close': 'ปิดบริษัท (เก็บข้อมูล 5 ปี)', 'tenant.reopen': 'เปิดบริษัทที่ปิดแล้วคืน',
+  'tenant.close_failed': 'ปิดบริษัทไม่สำเร็จ', 'tenant.reopen_failed': 'เปิดบริษัทคืนไม่สำเร็จ',
+  'tenant.close_unknown': 'ปิดบริษัท ยังไม่ทราบผลจาก Core', 'tenant.reopen_unknown': 'เปิดบริษัทคืน ยังไม่ทราบผลจาก Core',
+  'tenant.close_reject': 'ปฏิเสธคำขอปิดบริษัท', 'tenant.reopen_reject': 'ปฏิเสธคำขอเปิดบริษัทคืน',
+  'tenant.close_cancel': 'ยกเลิกคำขอปิดบริษัท', 'tenant.reopen_cancel': 'ยกเลิกคำขอเปิดบริษัทคืน',
+  'tenant.close_expired': 'คำขอปิดบริษัทหมดอายุ', 'tenant.reopen_expired': 'คำขอเปิดบริษัทคืนหมดอายุ',
+  'tenant.export_request': 'ขอส่งออกข้อมูลบริษัททั้งชุด', 'tenant.export_request_denied': 'ขอส่งออกข้อมูลบริษัทถูกปฏิเสธ',
+  'tenant.export': 'ออกลิงก์ส่งออกข้อมูลบริษัททั้งชุด', 'tenant.export_failed': 'ออกลิงก์ส่งออกข้อมูลบริษัทไม่สำเร็จ',
+  'tenant.export_approve_denied': 'อนุมัติส่งออกข้อมูลบริษัทถูกปฏิเสธ', 'tenant.export_reject': 'ปฏิเสธคำขอส่งออกข้อมูลบริษัท',
+  'tenant.export_cancel': 'ยกเลิกคำขอส่งออกข้อมูลบริษัท', 'tenant.export_expired': 'คำขอส่งออกข้อมูลบริษัทหมดอายุ',
+  // SVC-OPS-1229 แพ็ก 5 แพ็กเกจ/การชำระ และประกาศถึงลูกค้า
+  'billing.subscription_set': 'ตั้ง/แก้แพ็กเกจบริษัท', 'billing.subscription_set_denied': 'ตั้ง/แก้แพ็กเกจบริษัทถูกปฏิเสธ',
+  'billing.subscription_set_failed': 'ตั้ง/แก้แพ็กเกจบริษัทไม่สำเร็จ',
+  'billing.payment_record': 'บันทึกการชำระค่าบริการ', 'billing.payment_record_denied': 'บันทึกการชำระค่าบริการถูกปฏิเสธ',
+  'billing.payment_record_failed': 'บันทึกการชำระค่าบริการไม่สำเร็จ',
+  'notice.create': 'สร้างประกาศถึงลูกค้า', 'notice.create_denied': 'สร้างประกาศถึงลูกค้าถูกปฏิเสธ', 'notice.create_failed': 'สร้างประกาศถึงลูกค้าไม่สำเร็จ',
+  'notice.cancel': 'ยกเลิกประกาศถึงลูกค้า', 'notice.cancel_denied': 'ยกเลิกประกาศถึงลูกค้าถูกปฏิเสธ', 'notice.cancel_failed': 'ยกเลิกประกาศถึงลูกค้าไม่สำเร็จ',
 }
