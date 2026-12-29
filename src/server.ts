@@ -62,12 +62,12 @@ function requireOwner(staff: Staff) {
 
 async function staticFile(req: IncomingMessage, res: ServerResponse, path: string) {
   if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError('ไม่รองรับวิธีส่งคำขอนี้', 405)
-  const file = path === '/' ? 'index.html' : /^\/assets\/[\w.-]+\.(?:js|css|png)$/.test(path) ? path.slice(1) : ''
+  const file = path === '/' ? 'index.html' : /^\/assets\/[\w.-]+\.(?:js|css|png|woff2)$/.test(path) ? path.slice(1) : ''
   if (!file) throw new HttpError('ไม่พบหน้านี้', 404)
   const data = await readFile(new URL(file, dist)).catch(() => {
     throw new HttpError('ไม่พบไฟล์หน้าจอ กรุณาสร้างด้วย npm run build', 404)
   })
-  const contentType = file.endsWith('.js') ? 'text/javascript; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : file.endsWith('.png') ? 'image/png' : 'text/html; charset=utf-8'
+  const contentType = file.endsWith('.js') ? 'text/javascript; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : file.endsWith('.png') ? 'image/png' : file.endsWith('.woff2') ? 'font/woff2' : 'text/html; charset=utf-8'
   res.writeHead(200, { 'Content-Type': contentType })
   res.end(req.method === 'HEAD' ? undefined : data)
 }
@@ -78,7 +78,7 @@ export function createService(db: Database, { origin, setupToken, core = { missi
 
   return createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('X-Frame-Options', 'DENY')
     res.setHeader('Referrer-Policy', 'no-referrer')
