@@ -13,7 +13,8 @@ import { ContactSettingsPage, HelpdeskPage, canHelpdesk } from './helpdesk.tsx' 
 import { ErrorsPage, canReadErrors } from './ops.tsx' // SVC-OPS-1229 แพ็ก 3
 import { BillingPage, canReadBilling } from './billing.tsx' // SVC-OPS-1229 แพ็ก 5
 import { NoticePage, canReadNotice } from './notice.tsx' // SVC-OPS-1229 แพ็ก 5
-import { ExitDuePage, canReadExit } from './exit.tsx' // SVC-OPS-1229 แพ็ก 6
+import { ExitDuePage, canReadExit } from './exit.tsx'
+import { ApproversPage, canReadApprovers } from './approvers.tsx' // SVC-OPS-APPROVER // SVC-OPS-1229 แพ็ก 6
 import './style.css'
 
 type Session = { staff: null, setup: boolean } | { staff: Staff, csrf: string }
@@ -165,6 +166,7 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
       ...(canReadNotice(staff) ? [{ id: 'notice', label: 'ประกาศถึงลูกค้า', icon: 'note' as const }] : []), // SVC-OPS-1229 แพ็ก 5
       ...(canReadExit(staff) ? [{ id: 'exit', label: 'บริษัทครบกำหนดเก็บข้อมูล', icon: 'clock' as const }] : []), // SVC-OPS-1229 แพ็ก 6
       ...(owner ? [{ id: 'provision', label: 'สร้างบริษัท / Super User', icon: 'shield' as const }] : []),
+      ...(canReadApprovers(staff) ? [{ id: 'approvers', label: 'ผู้อนุมัติ', icon: 'key' as const }] : []), // SVC-OPS-APPROVER
     ] },
     { label: 'ระบบและทีม', items: [
       ...(owner ? [{ id: 'audit', label: 'บันทึกตรวจสอบ', icon: 'list' as const }, { id: 'team', label: 'ทีมผู้ให้บริการ', icon: 'key' as const }] : []),
@@ -230,6 +232,7 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
         {page === 'billing' && <BillingPage ctx={ctx} id={route.id} />}{/* SVC-OPS-1229 แพ็ก 5 */}
         {page === 'notice' && <NoticePage ctx={ctx} />}{/* SVC-OPS-1229 แพ็ก 5 */}
         {page === 'exit' && <ExitDuePage ctx={ctx} />}{/* SVC-OPS-1229 แพ็ก 6 */}
+        {page === 'approvers' && <ApproversPage ctx={ctx} />}{/* SVC-OPS-APPROVER */}
         {page === 'helpdesk' && <HelpdeskPage key={`${route.id}|${route.params.get('tenant') ?? ''}`} ctx={ctx} id={route.id} params={route.params} />}
         {page === 'contact' && owner && <ContactSettingsPage ctx={ctx} />}
         {page === 'missing' && <>

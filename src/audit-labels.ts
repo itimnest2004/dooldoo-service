@@ -63,4 +63,13 @@ export const actionLabels: Record<string, string> = {
   'billing.payment_record_failed': 'บันทึกการชำระค่าบริการไม่สำเร็จ',
   'notice.create': 'สร้างประกาศถึงลูกค้า', 'notice.create_denied': 'สร้างประกาศถึงลูกค้าถูกปฏิเสธ', 'notice.create_failed': 'สร้างประกาศถึงลูกค้าไม่สำเร็จ',
   'notice.cancel': 'ยกเลิกประกาศถึงลูกค้า', 'notice.cancel_denied': 'ยกเลิกประกาศถึงลูกค้าถูกปฏิเสธ', 'notice.cancel_failed': 'ยกเลิกประกาศถึงลูกค้าไม่สำเร็จ',
+  // SVC-OPS-APPROVER ปิด/เปิดคืนผู้อนุมัติของหน้าอนุมัติ (สองคน)
+  'approver.enable_request': 'ขอเปิดผู้อนุมัติคืน', 'approver.enable_request_denied': 'ขอเปิดผู้อนุมัติคืนถูกปฏิเสธ',
+  'approver.enable': 'เปิดผู้อนุมัติคืน', 'approver.enable_failed': 'เปิดผู้อนุมัติคืนไม่สำเร็จ',
+  'approver.enable_approve_denied': 'อนุมัติการเปิดผู้อนุมัติคืนถูกปฏิเสธ', 'approver.enable_reject': 'ปฏิเสธคำขอเปิดผู้อนุมัติคืน',
+  'approver.enable_cancel': 'ยกเลิกคำขอเปิดผู้อนุมัติคืน', 'approver.enable_expired': 'คำขอเปิดผู้อนุมัติคืนหมดอายุ',
+  'approver.disable_request': 'ขอปิดผู้อนุมัติ', 'approver.disable_request_denied': 'ขอปิดผู้อนุมัติถูกปฏิเสธ',
+  'approver.disable': 'ปิดผู้อนุมัติ', 'approver.disable_failed': 'ปิดผู้อนุมัติไม่สำเร็จ',
+  'approver.disable_approve_denied': 'อนุมัติการปิดผู้อนุมัติถูกปฏิเสธ', 'approver.disable_reject': 'ปฏิเสธคำขอปิดผู้อนุมัติ',
+  'approver.disable_cancel': 'ยกเลิกคำขอปิดผู้อนุมัติ', 'approver.disable_expired': 'คำขอปิดผู้อนุมัติหมดอายุ',
 }

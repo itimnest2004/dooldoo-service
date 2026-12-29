@@ -608,6 +608,7 @@ type UserPageData = {
   events: { action: string, reason: string, createdAt: string | null, requestId: string | null }[]
   can: { manage: boolean, resetLink?: boolean }
   resetLink?: { pending: boolean, channel: 'provider' | 'tenant' | null, expiresAt: string | null } // SVC-OPS-1229 แพ็ก 2
+  approverAccount?: boolean // SVC-OPS-APPROVER บัญชีผู้อนุมัติ: คอนโซลออกลิงก์ตั้งรหัสผ่านไม่ได้ ทีมปฏิบัติการดูแล
 }
 
 export function UsersPage({ ctx, q }: { ctx: ConsoleCtx, q: string }) {
@@ -651,6 +652,7 @@ export function UsersPage({ ctx, q }: { ctx: ConsoleCtx, q: string }) {
 const eventLabels: Record<string, string> = {
   'user.sessions_revoke': 'บังคับออกจากระบบ', 'user.unlock': 'ปลดล็อก', 'user.suspend': 'ระงับทั้งระบบ', 'user.resume': 'คืนสิทธิ์',
   'user.password_reset_link': 'ออกลิงก์ตั้งรหัสผ่านใหม่', // SVC-OPS-1229 แพ็ก 2
+  'approver.disable': 'ปิดผู้อนุมัติ', 'approver.enable': 'เปิดผู้อนุมัติคืน', // SVC-OPS-APPROVER
 }
 
 export function UserPage({ ctx, id }: { ctx: ConsoleCtx, id: string }) {
@@ -670,9 +672,10 @@ export function UserPage({ ctx, id }: { ctx: ConsoleCtx, id: string }) {
   const supers = data.memberships.filter((m) => m.isSuperUser && m.status === 'active' && !m.tenantSuspended)
   // SVC-OPS-1229 แพ็ก 2 ผู้ใช้ที่เป็น Super User ของบริษัทใด ต้องให้ผู้อนุมัติคนที่สองอนุมัติก่อนออกลิงก์ (Core ตรวจซ้ำ)
   const resetNeedsApproval = data.memberships.some((m) => m.isSuperUser && m.status !== 'removed')
+  const approverAccount = data.approverAccount === true // SVC-OPS-APPROVER
   const resetDetails = [{ label: 'ผู้ใช้', value: who }, ...(data.resetLink?.pending ? [{ label: 'ลิงก์เดิมที่ยังใช้ได้', value: `หมดอายุ ${formatDate(data.resetLink.expiresAt, true)} จะใช้ไม่ได้ทันที` }] : [])]
-  const resetButton = data.can.resetLink && <button type="button" className="btn" disabled={busy || suspended} data-testid="reset-link-button"
-    title={suspended ? 'คืนสิทธิ์ผู้ใช้ก่อน จึงออกลิงก์ตั้งรหัสผ่านได้' : undefined} onClick={() => setConfirm(resetNeedsApproval ? {
+  const resetButton = data.can.resetLink && <button type="button" className="btn" disabled={busy || suspended || approverAccount} data-testid="reset-link-button"
+    title={approverAccount ? 'บัญชีผู้อนุมัติ: ถ้าลืมรหัสผ่านให้แจ้งทีมปฏิบัติการ' : suspended ? 'คืนสิทธิ์ผู้ใช้ก่อน จึงออกลิงก์ตั้งรหัสผ่านได้' : undefined} onClick={() => setConfirm(resetNeedsApproval ? {
       title: 'ขออนุมัติลิงก์ตั้งรหัสผ่านใหม่?', tone: 'primary', confirmLabel: 'ส่งคำขอ',
       description: 'ผู้ใช้นี้เป็น Super User ต้องให้เจ้าหน้าที่ที่มีสิทธิ์อนุมัติอีกคนอนุมัติก่อน ลิงก์จะแสดงครั้งเดียวกับผู้อนุมัติ',
       details: resetDetails, reasonLabel: 'ยืนยันตัวตนผู้ติดต่ออย่างไร',
@@ -734,7 +737,9 @@ export function UserPage({ ctx, id }: { ctx: ConsoleCtx, id: string }) {
         {/* SVC-OPS-1229 แพ็ก 2 ลิงก์ตั้งรหัสผ่านที่ยังใช้ได้ (ไม่แสดงลิงก์) */}
         <dl className="facts"><div><dt>ลิงก์ตั้งรหัสผ่านที่ยังใช้ได้</dt><dd data-testid="reset-link-pending">{data.resetLink?.pending
           ? <>มี · {data.resetLink.channel === 'tenant' ? 'Super User ของบริษัทออกให้' : 'ผู้ให้บริการออกให้'} · หมดอายุ {formatDate(data.resetLink.expiresAt, true)}</> : 'ไม่มี'}</dd></div></dl>
-        <p className="hint">ลืมรหัสผ่าน: ยืนยันตัวตนผู้ติดต่อก่อน แล้วกด "ออกลิงก์ตั้งรหัสผ่าน" ลิงก์ใช้ได้ครั้งเดียวภายใน 24 ชั่วโมง (Super User ต้องมีผู้อนุมัติอีกคน)</p>
+        {approverAccount
+          ? <p className="hint" data-testid="reset-link-approver">บัญชีนี้เป็นผู้อนุมัติที่หน้าอนุมัติ คอนโซลออกลิงก์ตั้งรหัสผ่านให้ไม่ได้ ถ้าผู้อนุมัติลืมรหัสผ่านให้แจ้งทีมปฏิบัติการ</p>
+          : <p className="hint">ลืมรหัสผ่าน: ยืนยันตัวตนผู้ติดต่อก่อน แล้วกด "ออกลิงก์ตั้งรหัสผ่าน" ลิงก์ใช้ได้ครั้งเดียวภายใน 24 ชั่วโมง (Super User ต้องมีผู้อนุมัติอีกคน)</p>}
       </section>
     </div>
     <section className="panel" aria-labelledby="user-events-title">
@@ -758,7 +763,7 @@ type ApprovalItem = {
   userId?: string | null, userLabel?: string | null, // SVC-OPS-1229 แพ็ก 2
   detail?: { scope?: string, minutes?: number, approvalId?: string, expiresAt?: string },
 }
-type ApprovalHistory = { type: string, id: string, tenant_code: string, tenant_name: string, requester_name: string, approver_name: string | null, status: string, reason: string, decision_reason: string | null, failure_code: string | null, decided_at: string }
+type ApprovalHistory = { type: string, id: string, tenant_code: string | null, tenant_name: string | null, requester_name: string, approver_name: string | null, status: string, reason: string, decision_reason: string | null, failure_code: string | null, decided_at: string }
 type Approvals = { items: ApprovalItem[], history: ApprovalHistory[], can: { customerApprover: boolean, supportApprover: boolean, owner: boolean } }
 
 const approvalTypes: Record<string, { label: string, what: (item: { tenantName: string | null, userLabel?: string | null }) => string, group: string }> = {
@@ -770,6 +775,9 @@ const approvalTypes: Record<string, { label: string, what: (item: { tenantName: 
   revoke_super_user: { label: 'ถอน Super User', what: (i) => `ถอน Super User ของ ${i.tenantName}`, group: 'provision' },
   reissue_super_user_invite: { label: 'ออกลิงก์เชิญ Super User ใหม่', what: (i) => `ออกลิงก์เชิญ Super User คนแรกของ ${i.tenantName} ใหม่`, group: 'provision' }, // SVC-OPS-1229 แพ็ก 1
   user_password_reset: { label: 'ลิงก์ตั้งรหัสผ่านใหม่', what: (i) => `ออกลิงก์ตั้งรหัสผ่านใหม่ให้ ${i.userLabel ?? 'ผู้ใช้'} (Super User ของ ${i.tenantName})`, group: 'user' }, // SVC-OPS-1229 แพ็ก 2
+  // SVC-OPS-APPROVER ปิด/เปิดคืนผู้อนุมัติของหน้าอนุมัติใน Core (ผู้อนุมัติใหม่ทีมปฏิบัติการลงทะเบียน)
+  approver_enable: { label: 'เปิดผู้อนุมัติคืน', what: (i) => `ให้ ${i.userLabel ?? 'บัญชีนี้'} กลับมาเป็นผู้อนุมัติ (เข้าหน้าอนุมัติใน Core ได้)`, group: 'approver' },
+  approver_disable: { label: 'ปิดผู้อนุมัติ', what: (i) => `เลิกให้ ${i.userLabel ?? 'บัญชีนี้'} เป็นผู้อนุมัติ และออกจากหน้าอนุมัติทันที`, group: 'approver' },
   // SVC-OPS-1229 แพ็ก 6
   tenant_close: { label: 'ปิดบริษัท', what: (i) => `ปิด ${i.tenantName} (ดู/ส่งออกได้ บันทึกไม่ได้ เก็บข้อมูล 5 ปี)`, group: 'tenant' },
   tenant_reopen: { label: 'เปิดบริษัทคืน', what: (i) => `เปิด ${i.tenantName} ที่ปิดแล้วให้บันทึกได้อีกครั้ง`, group: 'tenant' },
@@ -786,13 +794,20 @@ const tenantHistoryStatus: Record<string, [string, 'allowed' | 'denied' | 'bad' 
 // UIFIX2 S-S2 รหัสที่ไม่มีคำแปลแสดงเป็น "Core ปฏิเสธ (รหัส …)" ไม่โชว์รหัสอังกฤษลอย ๆ
 const failureLabel: Record<string, string> = {
   NOT_APPLIED: 'Core ไม่ได้ดำเนินการ ต้องส่งคำขอใหม่', TENANT_NOT_FOUND: 'ไม่พบบริษัทใน Core', FORBIDDEN: 'Core ไม่อนุญาตคำขอนี้',
-  STATE_CONFLICT: 'สถานะบริษัทใน Core เปลี่ยนไปแล้ว', TIMEOUT: 'Core ตอบช้าเกินกำหนด',
+  STATE_CONFLICT: 'สถานะใน Core เปลี่ยนไปแล้ว', TIMEOUT: 'Core ตอบช้าเกินกำหนด',
+  // SVC-OPS-APPROVER
+  UNKNOWN_RESULT: 'ไม่ทราบผลจาก Core ตรวจสถานะจริงในหน้าผู้อนุมัติ แล้วขอใหม่ถ้ายังจำเป็น', BAD_RESPONSE: 'Core ตอบไม่ตรงกับคำขอ ตรวจสถานะจริงก่อนขอใหม่',
+  ALREADY_USED: 'คำขอนี้ถูกใช้ที่ Core แล้ว', SAME_PERSON: 'ผู้ขอ ผู้อนุมัติ และบุคคลเป้าหมายต้องเป็นคนละคน', APPROVER_LINKED: 'ผู้อนุมัติเพิ่งได้สิทธิ์จากผู้ขอ ต้องให้คนอื่นอนุมัติ',
+  REQUEST_EXPIRED: 'เลยเวลาที่ Core รับคำขอ ต้องขอใหม่', NOT_FOUND: 'ไม่พบบัญชีใน Core', REJECTED: 'Core ไม่รับคำขอนี้',
+  NOT_REGISTERED: 'ไม่อยู่ในทะเบียน หรือไม่ได้ถูกปิดจากคอนโซล ทีมปฏิบัติการเป็นผู้ลงทะเบียน', OPERATIONS_DISABLED: 'ทีมปฏิบัติการปิดบุคคลนี้ไว้ เปิดคืนจากคอนโซลไม่ได้',
+  RESET_PENDING: 'บัญชีมีลิงก์ตั้งรหัสผ่านค้าง ให้ทีมปฏิบัติการตรวจก่อน', RESET_RECENT: 'บัญชีเพิ่งตั้งรหัสผ่านภายใน 72 ชั่วโมง ให้ทีมปฏิบัติการตรวจก่อน',
+  APPROVER_ACCOUNT: 'บัญชีผู้อนุมัติ ลิงก์ตั้งรหัสผ่านให้ทีมปฏิบัติการดูแล',
 }
 const draftStatus: Record<string, string> = { drafted: 'รอผู้อนุมัติยืนยันที่ Core', approved: 'อนุมัติแล้ว รอส่งไป Core', submitting: 'กำลังส่ง', unconfirmed: 'ยังไม่ทราบผลจาก Core' }
 
 export function ApprovalsPage({ ctx }: { ctx: ConsoleCtx }) {
   const { data, error, loading, reload } = useLoad<Approvals>('/console/approvals', ctx)
-  const [filter, setFilter] = useState<'all' | 'tenant' | 'user' | 'support' | 'provision'>('all')
+  const [filter, setFilter] = useState<'all' | 'tenant' | 'user' | 'support' | 'provision' | 'approver'>('all')
   const [confirm, setConfirm] = useState<ConfirmState>()
   const [actError, setActError] = useState('')
   const { busy, run } = useAct(ctx, setActError)
@@ -820,6 +835,14 @@ export function ApprovalsPage({ ctx }: { ctx: ConsoleCtx }) {
         if (got?.link) setExportIssued({ link: got, company: item.tenantName ?? '' })
         done(got)
       }),
+    })
+    if (item.type === 'approver_enable' || item.type === 'approver_disable') return setConfirm({ // SVC-OPS-APPROVER
+      title: `อนุมัติ: ${info.label}?`, tone: item.type === 'approver_disable' ? 'danger' : 'primary', confirmLabel: 'อนุมัติ',
+      description: item.type === 'approver_enable'
+        ? 'บัญชีนี้จะกลับมายืนยันคำขอสร้างบริษัท/Super User ที่หน้าอนุมัติใน Core ได้ และทุกเซสชันเดิมของบัญชีถูกปิด คุณต้องไม่ใช่ผู้ขอและไม่ใช่เจ้าของบัญชีนี้ Core ตรวจซ้ำทุกเงื่อนไขก่อนบันทึก'
+        : 'บัญชีนี้จะยืนยันคำขอที่หน้าอนุมัติไม่ได้อีก และถูกออกจากหน้าอนุมัติทันที การยืนยันที่ยังไม่ถูกใช้จะใช้ไม่ได้',
+      details: [{ label: 'เรื่อง', value: info.what(item) }, { label: 'ผู้ขอ', value: item.requesterName }, { label: 'เหตุผล', value: `“${item.reason}”` }],
+      onConfirm: () => void run(`/console/admin-requests/${item.id}/approve`, {}, 'อนุมัติแล้ว').then(done),
     })
     setConfirm({
       title: `อนุมัติ: ${info.label}?`, tone: item.type === 'tenant_suspend' || item.type === 'tenant_close' ? 'danger' : 'primary', confirmLabel: 'อนุมัติ', // tenant_close: แพ็ก 6
@@ -861,6 +884,7 @@ export function ApprovalsPage({ ctx }: { ctx: ConsoleCtx }) {
     {data && <>
       <div className="seg" role="radiogroup" aria-label="กรองประเภทคำขอ">
         {([['all', 'ทั้งหมด', data.items.length], ['tenant', 'ระงับ/ปิด/ส่งออกบริษัท', count('tenant')], ['user', 'ลิงก์ตั้งรหัสผ่าน', count('user')], ['support', 'ช่วยเหลือฉุกเฉิน', count('support')],
+          ...(count('approver') ? [['approver', 'ผู้อนุมัติ', count('approver')]] : []), // SVC-OPS-APPROVER
           ...(data.can.owner ? [['provision', 'สร้างบริษัท/Super User', count('provision')]] : [])] as [typeof filter, string, number][]).map(([key, label, c]) =>
           <button key={key} type="button" role="radio" aria-checked={filter === key} onClick={() => setFilter(key)}>{label} <span className="count">{c}</span></button>)}
       </div>
@@ -879,6 +903,7 @@ export function ApprovalsPage({ ctx }: { ctx: ConsoleCtx }) {
                 <p className="note quote">“{item.reason}”</p>
                 <div className="meta">ขอโดย <b>{item.requesterName}</b> · {ago(item.createdAt)} ({formatDate(item.createdAt, true)})
                   {item.tenantCode && <> · <a href={`#/companies/${item.tenantId}`}>{item.tenantCode}</a></>}
+                  {info.group === 'approver' && <> · <a href="#/approvers">หน้าผู้อนุมัติ</a></>}
                   {item.detail?.minutes && <> · {item.detail.scope === 'edit' ? 'แก้ไขได้' : 'ดูอย่างเดียว'} {item.detail.minutes} นาที</>}</div>
                 {provision && <p className="hint">ผู้อนุมัติยืนยันที่ Core ด้วยบัญชีผู้อนุมัติ (คอนโซลอนุมัติแทนไม่ได้) · คำสั่งส่งต่อและรายละเอียดอยู่ที่หน้า <a href="#/provision">สร้างบริษัท / Super User</a></p>}
                 {!provision && item.status === 'verifying' && <p className="hint">อนุมัติโดย {item.approverName ?? '-'} แล้ว แต่ยังไม่ได้รับผลยืนยันจาก Core
@@ -903,7 +928,7 @@ export function ApprovalsPage({ ctx }: { ctx: ConsoleCtx }) {
           <tbody>{data.history.map((h) => {
             const [label, tone] = (h.type.startsWith('tenant_') ? tenantHistoryStatus[h.status] : undefined) ?? historyStatus[h.status] ?? [h.status, 'denied']
             return <tr key={`${h.type}:${h.id}`}>
-              <td><strong>{approvalTypes[h.type]?.label ?? h.type}</strong> · {h.tenant_name}<span className="meta block">“{h.reason}”</span>
+              <td><strong>{approvalTypes[h.type]?.label ?? h.type}</strong> · {h.tenant_name ?? ''}<span className="meta block">“{h.reason}”</span>
                 {h.decision_reason && <span className="meta block">เหตุผลที่ไม่อนุมัติ: {h.decision_reason}</span>}</td>
               <td><Chip tone={tone}>{label}</Chip>{h.failure_code && <span className="code block">{h.failure_code}</span>}
                 {h.failure_code && <span className="meta block">{failureLabel[h.failure_code] ?? `Core ปฏิเสธ (รหัส ${h.failure_code})`}</span>}</td>

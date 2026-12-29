@@ -85,6 +85,8 @@ async function answer(ctx: Context, base: URL, result: CoreResult, at: { userId:
   return { link, expiresAt, requestId, replacedLiveLink: body.replacedLiveLink === true }
 }
 
+const approverAccountMessage = 'บัญชีนี้เป็นบัญชีผู้อนุมัติ คอนโซลออกลิงก์ตั้งรหัสผ่านให้ไม่ได้ ถ้าผู้อนุมัติลืมรหัสผ่านให้แจ้งทีมปฏิบัติการ'
+
 // คำขอสำหรับเป้าหมายที่เป็น Super User (กล่องรออนุมัติเดิม) · บริษัทที่แสดง = บริษัทแรกที่ผู้ใช้เป็น Super User (Core ตรวจซ้ำทุกบริษัท)
 export async function requestResetLink(ctx: Context, rawId: string, body: Record<string, unknown>) {
   if (!canManage(ctx.staff)) await deny(ctx, 'user.password_reset_request_denied', { user: idOf(rawId), code: 'FORBIDDEN' }, 'ต้องมีสิทธิ์จัดการบัญชีลูกค้า')
@@ -94,6 +96,8 @@ export async function requestResetLink(ctx: Context, rawId: string, body: Record
   const detail = (await viaCore(() => client(ctx).adminUser(call(ctx), userId))).body as Record<string, any>
   const memberships = Array.isArray(detail.memberships) ? detail.memberships : []
   const company = memberships.find((m: any) => m?.isSuperUser === true && idOf(m.tenantId) && m.status !== 'removed')
+  // SVC-OPS-APPROVER (SEC-APPROVER H-1) บัญชีผู้อนุมัติของหน้าอนุมัติ: คอนโซลออกลิงก์ไม่ได้ทุกทาง (Core ปฏิเสธ APPROVER_ACCOUNT ด้วย) ทีมปฏิบัติการดูแล
+  if (detail.approverAccount === true) throw new HttpError(approverAccountMessage, 409)
   if (!company) throw new HttpError('ผู้ใช้นี้ไม่ได้เป็น Super User ออกลิงก์ได้ทันทีโดยไม่ต้องขออนุมัติ', 409)
   const label = [safeText(detail.user?.username, 64), safeText(detail.user?.displayName, 120)].filter(Boolean).join(' · ').slice(0, 200) || userId
   const row = await ctx.db.transaction(async (tx) => {

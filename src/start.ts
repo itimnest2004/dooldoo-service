@@ -25,7 +25,7 @@ try {
   const core = coreFromEnv()
   if (!core.client) console.warn(`ยังไม่ได้เชื่อมต่อ Core: ปิดส่วนจัดการบริษัทและ Super User (${core.reason ?? 'ตั้งค่าไม่ครบ'})`)
   const db = database(pool)
-  const server = createService(db, { origin, setupToken, core })
+  const server = createService(db, { origin, setupToken, core, trustLocalProxy: process.env.DOOLDOO_TRUST_LOCAL_PROXY === '1' })
   // RBAC-902 L-6 งานกวาดร่างหมดอายุของระบบ (GET ไม่เขียนแล้ว) ทุก 5 นาที ไม่ log รายละเอียดร่าง
   const sweep = () => sweepExpiredDrafts(db).catch(() => console.error('กวาดร่างหมดอายุไม่สำเร็จ จะลองใหม่รอบถัดไป'))
   const sweeper = setInterval(sweep, 5 * 60_000)

@@ -264,6 +264,20 @@ export class CoreClient {
     return this.#send('admin.tenant-export', 'POST', `/admin/tenants/${this.#uuid(tenantId)}/exports`, call, undefined, body)
   }
 
+  // SVC-OPS-APPROVER ทะเบียนผู้อนุมัติของหน้าอนุมัติใน Core (อ่าน) · ปิด/เปิดคืนตามคำขอสองคน (ผู้อนุมัติ customer_approver ส่ง requesterStaffId/serviceRequestId/notAfter)
+  //   ไม่มีเส้นทางลงทะเบียนผู้อนุมัติใหม่หรือผูกบัญชี (ทีมปฏิบัติการทำที่ Core เอง)
+  async adminApprovers(call: CoreCall) {
+    return this.#send('admin.approvers', 'GET', '/admin/approvers', call)
+  }
+
+  async adminApproverEnable(call: CoreCall, userId: string, body: Record<string, unknown>) {
+    return this.#send('admin.approver-enable', 'POST', `/admin/approvers/${this.#uuid(userId)}/activation`, call, undefined, body)
+  }
+
+  async adminApproverDisable(call: CoreCall, userId: string, body: Record<string, unknown>) {
+    return this.#send('admin.approver-disable', 'POST', `/admin/approvers/${this.#uuid(userId)}/deactivation`, call, undefined, body)
+  }
+
   // SVC-OPS-1229 แพ็ก 6 บริษัทที่ปิดแล้วครบกำหนดเก็บข้อมูล (อ่าน)
   async adminTenantClosuresDue(call: CoreCall) {
     return this.#send('admin.tenant-closures-due', 'GET', '/admin/tenant-closures/due', { timeoutMs: 5_000, ...call })

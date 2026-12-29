@@ -7,6 +7,7 @@ import {
 import type { Database } from './db.ts'
 import { changeEntitlement, dashboard, decideRequest, history } from './entitlements.ts'
 import { HttpError, uuid } from './input.ts'
+import { clientIp } from './request-ip.ts'
 import { coreEnvNames } from './core-client.ts'
 import { provisionGet, provisionPost, type CoreLink } from './provisioning.ts'
 import { adminGet, adminPost, requireActiveStaff, staffList } from './admin.ts'
@@ -20,7 +21,7 @@ import { noticeGet, noticePost } from './notice.ts' // SVC-OPS-1229 แพ็ก
 import { exitGet, exitPost } from './exit.ts' // SVC-OPS-1229 แพ็ก 6 ส่งออกข้อมูลทั้งชุด/บริษัทครบกำหนดเก็บ
 import { bangkokTime, exportAuditCsv } from './report-export.ts'
 
-type Options = { origin: string, setupToken?: string, core?: CoreLink }
+type Options = { origin: string, setupToken?: string, core?: CoreLink, trustLocalProxy?: boolean }
 const dist = new URL('../ui/dist/', import.meta.url)
 
 function send(res: ServerResponse, body: unknown, status = 200) {
@@ -72,7 +73,7 @@ async function staticFile(req: IncomingMessage, res: ServerResponse, path: strin
   res.end(req.method === 'HEAD' ? undefined : data)
 }
 
-export function createService(db: Database, { origin, setupToken, core = { missing: Object.values(coreEnvNames) } }: Options) {
+export function createService(db: Database, { origin, setupToken, core = { missing: Object.values(coreEnvNames) }, trustLocalProxy = false }: Options) {
   const secure = origin.startsWith('https://')
   const limitLogin = loginLimiter()
 
@@ -164,7 +165,7 @@ export function createService(db: Database, { origin, setupToken, core = { missi
       }
       const body = await readJson(req, path.startsWith('/api/helpdesk/') ? helpdeskBodyLimit : undefined) // Lead Lock 24 ธ.ค. HELP-CONTACT
       if (path === '/api/login' || path === '/api/setup') {
-        const address = req.socket.remoteAddress ?? 'unknown'
+        const address = clientIp(req, trustLocalProxy)
         const result = await limitLogin(address, async () => {
           const { username, password } = credentials(body)
           if (path === '/api/setup') {

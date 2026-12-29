@@ -13,6 +13,7 @@ import { coreSystem, opsStatus, opsTodo, refusalMessage, transportMessage } from
 import { billingTodo } from './billing.ts' // SVC-OPS-1229 แพ็ก 5
 import { RESET_KIND, approveResetRequest, canIssueReset, issueResetLink, requestResetLink, resetLinkView, settleStuckResetRequests } from './password-reset.ts' // SVC-OPS-1229 แพ็ก 2
 import { EXPORT_KIND, approveExportRequest, closureView, retentionTodo, settleStuckExportRequests } from './exit.ts' // SVC-OPS-1229 แพ็ก 6
+import { APPROVER_KINDS, approveApproverRequest, approversGet, approversPost, isApproverKind, settleStuckApproverRequests } from './approvers.ts' // SVC-OPS-APPROVER
 
 // SVC-REDESIGN คอนโซลผู้ให้บริการใหม่ (docs/plan/artifact/SVC-REDESIGN/README.md ใน repo หลัก)
 // ภาพรวม · บริษัทลูกค้า (รายชื่อ/รายละเอียด/การใช้งาน/บันทึกการติดต่อ/ประวัติ/ระงับสองคน) · ผู้ใช้ทั้งระบบ · กล่องรออนุมัติ · สถานะระบบ
@@ -99,7 +100,7 @@ export async function overviewPage(ctx: Context) {
   )
   const owner = staff.role === 'owner'
   const items = [
-    { key: 'admin_requests', count: todo.admin, label: 'คำขอระงับ/เปิดบริษัทหรือลิงก์ตั้งรหัสผ่านรออนุมัติ', href: '#/approvals', show: true },
+    { key: 'admin_requests', count: todo.admin, label: 'คำขอระงับ/เปิดบริษัท ลิงก์ตั้งรหัสผ่าน หรือทะเบียนผู้อนุมัติ รออนุมัติ', href: '#/approvals', show: true }, // SVC-OPS-APPROVER
     { key: 'admin_verifying', count: todo.verifying, label: 'คำขอระงับ/เปิดบริษัทที่กำลังตรวจสอบผลกับ Core', href: '#/approvals', show: true },
     { key: 'support_requests', count: todo.support, label: 'คำขอเข้าช่วยเหลือฉุกเฉินรออนุมัติ', href: '#/support', show: any(staff, 'support', 'support_approver') },
     { key: 'drafts', count: todo.drafts, label: 'ร่างสร้างบริษัท/เปลี่ยน Super User รอผู้อนุมัติที่ Core', href: '#/approvals', show: owner },
@@ -274,7 +275,7 @@ const expiredMessage = `คำขอนี้หมดอายุแล้ว (
 const verifyingMessage = 'ยังไม่ทราบผลจาก Core ระบบกำลังตรวจสอบผล (ไม่ต้องกดอนุมัติซ้ำ) โหลดหน้ารออนุมัติอีกครั้งภายหลัง'
 
 type AdminRequestRow = {
-  id: string, kind: 'tenant_suspend' | 'tenant_resume' | 'user_password_reset' | 'tenant_close' | 'tenant_reopen' | 'tenant_export', tenant_id: string, tenant_code: string, tenant_name: string, reason: string, // kind: แพ็ก 6
+  id: string, kind: 'tenant_suspend' | 'tenant_resume' | 'user_password_reset' | 'tenant_close' | 'tenant_reopen' | 'tenant_export' | 'approver_enable' | 'approver_disable', tenant_id: string, tenant_code: string, tenant_name: string, reason: string, // kind: แพ็ก 6 · SVC-OPS-APPROVER (tenant_* ว่าง)
   requester_id: string, requester_name: string, status: string, approver_id: string | null, approver_name: string | null,
   decision_reason: string | null, decided_at: string | null, core_request_id: string | null, failure_code: string | null, created_at: string,
   expires_at?: string, core_not_after?: string | null, last_checked_at?: string | null, late_final?: boolean,
@@ -311,7 +312,8 @@ async function expireStale(ctx: Context, id?: string) {
     )
     for (const row of rows) {
       // SVC-OPS-1229 แพ็ก 2 คำขอลิงก์ตั้งรหัสผ่าน = user.password_reset_expired
-      await audit(tx, asStaff(row.requester_id, row.requester_name), row.kind === RESET_KIND ? 'user.password_reset_expired' : `tenant.${actionOf(row)}_expired`,
+      await audit(tx, asStaff(row.requester_id, row.requester_name), row.kind === RESET_KIND ? 'user.password_reset_expired'
+        : isApproverKind(row.kind) ? `${row.kind.replace('_', '.')}_expired` : `tenant.${actionOf(row)}_expired`, // SVC-OPS-APPROVER
         { tenant: row.tenant_id, request: row.id, ttlHours: adminRequestLimits.ttlHours, observedBy: ctx.staff.id, ...(row.user_id ? { user: row.user_id } : {}) })
     }
     return rows.length
@@ -436,11 +438,12 @@ export async function sweepAdminRequests(ctx: Context) {
   await expireStale(ctx)
   await settleStuckResetRequests(ctx, adminRequestLimits.settleMinutes) // SVC-OPS-1229 แพ็ก 2 ไม่ตรวจผลคำขอลิงก์กับ Core (ไม่มีใครถือลิงก์)
   await settleStuckExportRequests(ctx, adminRequestLimits.settleMinutes) // SVC-OPS-1229 แพ็ก 6 เหตุผลเดียวกับลิงก์ตั้งรหัสผ่าน
+  await settleStuckApproverRequests(ctx, adminRequestLimits.settleMinutes) // SVC-OPS-APPROVER สถานะจริงอ่านจากรายชื่อของ Core
   if (!ctx.core.client) return
   const { rows } = await ctx.db.query<{ id: string }>(
     `SELECT id FROM dooldoo_service.admin_request
      WHERE (status = 'verifying' OR (status = 'approving' AND updated_at <= now() - make_interval(mins => ${adminRequestLimits.settleMinutes})))
-       AND kind NOT IN ('${RESET_KIND}', '${EXPORT_KIND}') -- SVC-OPS-1229 FIX-SEC2 L-1 คำขอลิงก์ไม่ใช้การตรวจผลของการระงับบริษัท (แพ็ก 6 + ส่งออก)
+       AND kind NOT IN ('${RESET_KIND}', '${EXPORT_KIND}', ${APPROVER_KINDS.map((k) => `'${k}'`).join(', ')}) -- SVC-OPS-1229 FIX-SEC2 L-1 คำขอลิงก์ไม่ใช้การตรวจผลของการระงับบริษัท (แพ็ก 6 + ส่งออก · SVC-OPS-APPROVER ทะเบียนผู้อนุมัติ)
      ORDER BY last_checked_at NULLS FIRST, updated_at LIMIT 10`,
   )
   for (const { id } of rows) await reconcileAdminRequest(ctx, id)
@@ -484,6 +487,7 @@ export async function approveAdminRequest(ctx: Context, rawId: string) {
   const row = await adminRequestOf(ctx, rawId)
   if (row.kind === RESET_KIND) return approveResetRequest(ctx, row, adminRequestLimits) // SVC-OPS-1229 แพ็ก 2
   if (row.kind === EXPORT_KIND) return approveExportRequest(ctx, row, adminRequestLimits) // SVC-OPS-1229 แพ็ก 6
+  if (isApproverKind(row.kind)) return approveApproverRequest(ctx, row, adminRequestLimits) // SVC-OPS-APPROVER
   if (row.requester_id === ctx.staff.id) {
     await deny(ctx, 'tenant.approve_denied', { tenant: row.tenant_id, request: row.id, code: 'SAME_PERSON' }, 'ผู้ขอและผู้อนุมัติต้องเป็นคนละคน')
   }
@@ -591,7 +595,7 @@ export async function rejectAdminRequest(ctx: Context, rawId: string, body: Reco
        WHERE id = $1 AND status = 'pending' AND ${liveRequest}`, [row.id, ctx.staff.id, ctx.staff.display_name, reason],
     )
     if (!updated.rowCount) return false
-    await audit(tx, ctx.staff, `${row.kind.replace('_', '.')}_reject`, { tenant: row.tenant_id, request: row.id, requester: row.requester_id, reason })
+    await audit(tx, ctx.staff, `${row.kind.replace('_', '.')}_reject`, { tenant: row.tenant_id, request: row.id, requester: row.requester_id, reason, ...(row.user_id ? { user: row.user_id } : {}) })
     return true
   })
   if (!changed) {
@@ -614,7 +618,7 @@ export async function cancelAdminRequest(ctx: Context, rawId: string, body: Reco
        WHERE id = $1 AND status = 'pending' AND ${liveRequest}`, [row.id],
     )
     if (!updated.rowCount) return false
-    await audit(tx, ctx.staff, `${row.kind.replace('_', '.')}_cancel`, { tenant: row.tenant_id, request: row.id })
+    await audit(tx, ctx.staff, `${row.kind.replace('_', '.')}_cancel`, { tenant: row.tenant_id, request: row.id, ...(row.user_id ? { user: row.user_id } : {}) })
     return true
   })
   if (!changed) {
@@ -647,7 +651,7 @@ export async function approvals(ctx: Context) {
       type: row.kind, id: row.id, tenantId: row.tenant_id, tenantCode: row.tenant_code, tenantName: row.tenant_name,
       requesterId: row.requester_id, requesterName: row.requester_name, reason: row.reason, createdAt: row.created_at, status: row.status,
       expiresAt: row.expires_at ?? null, approverName: row.approver_name,
-      ...(row.kind === RESET_KIND ? { userId: row.user_id ?? null, userLabel: row.user_label ?? null } : {}), // SVC-OPS-1229 แพ็ก 2
+      ...(row.kind === RESET_KIND || isApproverKind(row.kind) ? { userId: row.user_id ?? null, userLabel: row.user_label ?? null } : {}), // SVC-OPS-1229 แพ็ก 2 · SVC-OPS-APPROVER
       mine: row.requester_id === staff.id,
       canApprove: canApproveCustomers(staff) && row.requester_id !== staff.id && row.status === 'pending',
       canReject: canApproveCustomers(staff) && row.requester_id !== staff.id && row.status === 'pending',
@@ -670,7 +674,7 @@ export async function approvals(ctx: Context) {
   ].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
   const { rows: history } = await db.query(
     `SELECT * FROM (
-       SELECT kind AS type, id, tenant_code, tenant_name, requester_name, approver_name, status, reason, decision_reason, failure_code,
+       SELECT kind AS type, id, tenant_code, coalesce(tenant_name, user_label) AS tenant_name, requester_name, approver_name, status, reason, decision_reason, failure_code, -- SVC-OPS-APPROVER คำขอไม่ผูกบริษัทแสดงชื่อบัญชี
               coalesce(decided_at, updated_at) AS decided_at
        FROM dooldoo_service.admin_request WHERE status IN ('approved', 'rejected', 'cancelled', 'failed', 'expired')
        UNION ALL
@@ -726,6 +730,7 @@ export async function userPage(ctx: Context, rawId: string) {
       action: safeText(e.action, 60), reason: safeText(e.reason, reasonMax), createdAt: when(e.createdAt), requestId: safeRequestId(e.requestId) ?? null,
     })),
     can: { manage: canManageCustomers(ctx.staff), resetLink: canIssueReset(ctx.staff) },
+    approverAccount: body.approverAccount === true, // SVC-OPS-APPROVER บัญชีผู้อนุมัติ: คอนโซลออกลิงก์ตั้งรหัสผ่านไม่ได้ทุกทาง (Core ปฏิเสธ APPROVER_ACCOUNT) ให้แจ้งทีมปฏิบัติการ
     resetLink: resetLinkView(body.resetLink), // SVC-OPS-1229 แพ็ก 2 ลิงก์ตั้งรหัสผ่านที่ยังใช้ได้ (ไม่มีรหัส)
   }
 }
@@ -863,6 +868,7 @@ export async function consoleGet(ctx: Context, path: string, params: URLSearchPa
   if (path === '/api/console/approvals') return approvals(ctx)
   if (path === '/api/console/users') return users(ctx, params)
   if (path === '/api/console/system') return systemStatus(ctx)
+  if (path.startsWith('/api/console/approvers')) return approversGet(ctx, path) // SVC-OPS-APPROVER
   const company = /^\/api\/console\/companies\/([^/]+)(?:\/(usage|notes|history))?$/.exec(path)
   if (company) {
     if (company[2] === 'usage') return companyUsage(ctx, company[1])
@@ -877,6 +883,7 @@ export async function consoleGet(ctx: Context, path: string, params: URLSearchPa
 
 export async function consolePost(ctx: Context, path: string, body: Record<string, unknown>) {
   if (path === '/api/console/admin-requests') return createAdminRequest(ctx, body)
+  if (path.startsWith('/api/console/approvers/')) return approversPost(ctx, path, body) // SVC-OPS-APPROVER
   const request = /^\/api\/console\/admin-requests\/([^/]+)\/(approve|reject|cancel)$/.exec(path)
   if (request?.[2] === 'approve') {
     only(body, [])

@@ -369,3 +369,43 @@ CREATE UNIQUE INDEX IF NOT EXISTS service_admin_request_one_open ON dooldoo_serv
   WHERE status IN ('pending', 'approving', 'verifying') AND kind IN ('tenant_suspend', 'tenant_resume', 'tenant_close', 'tenant_reopen');
 CREATE UNIQUE INDEX IF NOT EXISTS service_admin_request_export_open ON dooldoo_service.admin_request (tenant_id)
   WHERE status IN ('pending', 'approving', 'verifying') AND kind = 'tenant_export';
+
+-- SVC-OPS-APPROVER รันซ้ำได้ ฐานใหม่และฐานเดิมได้ผลเดียวกัน (docs/plan/artifact/SVC-OPS-1229/PACK-APPROVER.md ใน repo หลัก)
+--   approver_enable / approver_disable = เปิดคืน/ปิดผู้อนุมัติของหน้าอนุมัติใน Core (สองคน: ผู้ขอ → customer_approver คนละคน Core ตรวจซ้ำ)
+--     user_id = บัญชี Core ของผู้อนุมัติที่ทีมปฏิบัติการลงทะเบียนไว้ (คอนโซลเลือกบัญชีใหม่หรือผูกบัญชีเจ้าหน้าที่ไม่ได้ SEC-APPROVER H-1)
+--   สองชนิดนี้ไม่ผูกบริษัท (tenant_* ว่าง) · ชนิดอื่นรวมลิงก์ตั้งรหัสผ่าน (user_password_reset) ต้องมีบริษัทครบเหมือนเดิม
+--   คำขอทะเบียนผู้อนุมัติค้างได้บัญชีละหนึ่ง
+--   ฐานทดสอบที่เคยรันฉบับก่อน (ยังไม่ขึ้น production): ถอนคอลัมน์ link_staff_id และแปลงชนิด approver_register ที่ค้างเป็น approver_enable
+ALTER TABLE dooldoo_service.admin_request DROP COLUMN IF EXISTS link_staff_id;
+ALTER TABLE dooldoo_service.admin_request ALTER COLUMN tenant_id DROP NOT NULL;
+ALTER TABLE dooldoo_service.admin_request ALTER COLUMN tenant_code DROP NOT NULL;
+ALTER TABLE dooldoo_service.admin_request ALTER COLUMN tenant_name DROP NOT NULL;
+DROP INDEX IF EXISTS dooldoo_service.service_admin_request_approver_open;
+DO $$
+DECLARE c record;
+BEGIN
+  FOR c IN SELECT conname FROM pg_constraint WHERE conrelid = 'dooldoo_service.admin_request'::regclass AND contype = 'c'
+             AND ((pg_get_constraintdef(oid) LIKE '%tenant_export%' AND pg_get_constraintdef(oid) NOT LIKE '%approver_enable%')
+               OR (conname IN ('admin_request_user_target', 'admin_request_tenant_target') AND pg_get_constraintdef(oid) NOT LIKE '%approver_enable%')) LOOP
+    EXECUTE format('ALTER TABLE dooldoo_service.admin_request DROP CONSTRAINT %I', c.conname);
+  END LOOP;
+  UPDATE dooldoo_service.admin_request SET kind = 'approver_enable' WHERE kind = 'approver_register';
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'dooldoo_service.admin_request'::regclass AND conname = 'admin_request_kind_check') THEN
+    ALTER TABLE dooldoo_service.admin_request ADD CONSTRAINT admin_request_kind_check
+      CHECK (kind IN ('tenant_suspend', 'tenant_resume', 'user_password_reset', 'tenant_close', 'tenant_reopen', 'tenant_export',
+        'approver_enable', 'approver_disable'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'dooldoo_service.admin_request'::regclass AND conname = 'admin_request_user_target') THEN
+    ALTER TABLE dooldoo_service.admin_request ADD CONSTRAINT admin_request_user_target
+      CHECK ((kind IN ('user_password_reset', 'approver_enable', 'approver_disable')) = (user_id IS NOT NULL)
+        AND (user_label IS NULL OR length(user_label) BETWEEN 1 AND 200));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'dooldoo_service.admin_request'::regclass AND conname = 'admin_request_tenant_target') THEN
+    ALTER TABLE dooldoo_service.admin_request ADD CONSTRAINT admin_request_tenant_target
+      CHECK (CASE WHEN kind IN ('approver_enable', 'approver_disable') THEN tenant_id IS NULL AND tenant_code IS NULL AND tenant_name IS NULL
+        ELSE tenant_id IS NOT NULL AND tenant_code IS NOT NULL AND tenant_name IS NOT NULL END);
+  END IF;
+END
+$$;
+CREATE UNIQUE INDEX IF NOT EXISTS service_admin_request_approver_one_open ON dooldoo_service.admin_request (user_id)
+  WHERE status IN ('pending', 'approving', 'verifying') AND kind IN ('approver_enable', 'approver_disable');

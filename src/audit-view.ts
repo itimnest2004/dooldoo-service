@@ -35,6 +35,9 @@ const codeTexts: Record<string, string> = {
   UNKNOWN_RESULT: 'ไม่ทราบผลจาก Core (ไม่มีลิงก์ให้ใช้ ต้องขอใหม่)',
   ALREADY_USED: 'คำขอนี้ใช้ไปแล้ว',
   REQUEST_EXPIRED: 'คำขอหมดเวลาดำเนินการแล้ว',
+  // SVC-OPS-APPROVER ปิด/เปิดคืนผู้อนุมัติ และลิงก์ของบัญชีผู้อนุมัติ (ทีมปฏิบัติการดูแลทะเบียนและรหัสผ่าน)
+  NOT_REGISTERED: 'ไม่อยู่ในทะเบียนผู้อนุมัติ หรือไม่ได้ถูกปิดจากคอนโซล', OPERATIONS_DISABLED: 'ทีมปฏิบัติการปิดบุคคลนี้ไว้',
+  RESET_PENDING: 'บัญชีมีลิงก์ตั้งรหัสผ่านค้าง', RESET_RECENT: 'บัญชีเพิ่งตั้งรหัสผ่านภายใน 72 ชั่วโมง', APPROVER_ACCOUNT: 'บัญชีผู้อนุมัติ ทีมปฏิบัติการดูแลรหัสผ่าน',
 }
 export const auditCodeText = (code: unknown) =>
   typeof code === 'string' && codeTexts[code] && !internalTerms.test(codeTexts[code]) ? codeTexts[code] : 'ไม่สำเร็จ'
