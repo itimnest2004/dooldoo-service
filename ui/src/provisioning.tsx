@@ -44,7 +44,7 @@ type Dialog =
   | { kind: 'retarget', draft: Draft, target: DraftLinks['target'] }
 
 const statusInfo: Record<DraftStatus, { label: string, tone: 'allowed' | 'pending' | 'denied' | 'bad' }> = {
-  drafted: { label: 'ร่าง · รออนุมัติที่ Core', tone: 'pending' },
+  drafted: { label: 'รออนุมัติที่ Core', tone: 'pending' },
   approved: { label: 'อนุมัติแล้ว · พร้อมส่ง', tone: 'allowed' },
   submitting: { label: 'กำลังส่งไป Core', tone: 'pending' },
   unconfirmed: { label: 'ผลไม่ชัดเจน · ลองส่งซ้ำ', tone: 'pending' },
@@ -59,8 +59,8 @@ const operationLabel: Record<Operation, string> = {
   reissue_super_user_invite: 'ออกลิงก์เชิญ Super User คนแรกใหม่',
 }
 const actionLabel: Record<string, string> = {
-  draft_created: 'เตรียมร่างคำขอ', approval_requested: 'ส่งให้ผู้อนุมัติในหน้าอนุมัติของ Core', submit: 'ส่งไป Core', retry: 'ลองส่งซ้ำด้วยคีย์เดิม', result: 'ผลจาก Core', executed: 'Core ดำเนินการแล้ว',
-  approval_checked: 'ตรวจสถานะอนุมัติ', cancelled: 'ยกเลิกร่าง', expired: 'ร่างหมดอายุ', superseded: 'เปลี่ยนผู้ใช้เป้าหมาย (ยกเลิกร่างนี้ สร้างร่างใหม่)',
+  draft_created: 'สร้างคำขอ', approval_requested: 'ส่งให้ผู้อนุมัติในหน้าอนุมัติของ Core', submit: 'ส่งไป Core', retry: 'ลองส่งซ้ำด้วยคีย์เดิม', result: 'ผลจาก Core', executed: 'Core ดำเนินการแล้ว',
+  approval_checked: 'ตรวจสถานะอนุมัติ', cancelled: 'ยกเลิกคำขอ', expired: 'คำขอหมดอายุ', superseded: 'เปลี่ยนผู้ใช้เป้าหมาย (ยกเลิกคำขอนี้ สร้างคำขอใหม่)',
 }
 const steps: DraftStatus[][] = [['drafted'], ['approved', 'submitting', 'unconfirmed'], ['executed']]
 
@@ -74,14 +74,14 @@ const errorCodeLabel: Record<string, string> = {
   APPROVAL_REQUIRED: 'ยังไม่ได้รับอนุมัติที่ Core (หรือการอนุมัติหมดอายุ/ถูกถอน)',
   TARGET_NOT_ELIGIBLE: 'ผู้ใช้เป้าหมายไม่เข้าเกณฑ์แล้ว (เช่น ถูกระงับหรือถอนออกจากบริษัท)',
   LAST_SUPER_USER: 'ถอนไม่ได้ เพราะต้องเหลือ Super User ที่ใช้งานได้อย่างน้อยหนึ่งคน',
-  STALE_RBAC_REVISION: 'ข้อมูลสิทธิ์ของบริษัทเปลี่ยนไปหลังสร้างร่าง ต้องสร้างร่างใหม่',
+  STALE_RBAC_REVISION: 'ข้อมูลสิทธิ์ของบริษัทเปลี่ยนไปหลังสร้างคำขอ ต้องสร้างคำขอใหม่',
   // FIX-1224-B (B-11) รหัสจากรุ่นก่อน แสดงเป็นสิ่งที่ผู้ใช้ต้องทำต่อ
-  CUTOVER_NOT_READY: 'บริษัทนี้ยังทำรายการนี้ไม่ได้ ต้องสร้างร่างใหม่',
-  CUTOVER_GATE_MISSING: 'การอนุมัตินี้ใช้ไม่ได้แล้ว ต้องสร้างร่างใหม่และขออนุมัติใหม่',
+  CUTOVER_NOT_READY: 'บริษัทนี้ยังทำรายการนี้ไม่ได้ ต้องสร้างคำขอใหม่',
+  CUTOVER_GATE_MISSING: 'การอนุมัตินี้ใช้ไม่ได้แล้ว ต้องสร้างคำขอใหม่และขออนุมัติใหม่',
   IDEMPOTENCY_CONFLICT: 'คีย์กันส่งซ้ำนี้ถูกใช้กับข้อมูลอื่นแล้ว',
   REQUEST_IN_PROGRESS: 'Core กำลังดำเนินการคำขอนี้อยู่ ลองตรวจสถานะอีกครั้งภายหลัง',
   REPLAY_WINDOW_EXPIRED: 'เลยเวลาที่ส่งซ้ำด้วยคีย์เดิมได้แล้ว',
-  STATE_CONFLICT: 'สถานะของร่างหรือบริษัทเปลี่ยนไปแล้ว',
+  STATE_CONFLICT: 'สถานะของคำขอหรือบริษัทเปลี่ยนไปแล้ว',
   INVALID_REQUEST: 'ข้อมูลคำขอไม่ถูกต้อง',
   TIMEOUT: 'Core ตอบช้าเกินเวลา ผลอาจยังไม่ชัดเจน',
   NETWORK: 'เชื่อมต่อ Core ไม่ได้',
@@ -118,7 +118,7 @@ function Stepper({ status }: { status: DraftStatus }) {
   const bad = ['rejected', 'failed', 'expired', 'cancelled'].includes(status)
   const index = steps.findIndex((group) => group.includes(status))
   const reached = status === 'executed' ? 2 : index
-  const labels = ['ร่าง', bad ? statusInfo[status].label : 'อนุมัติที่ Core', 'Core ดำเนินการ']
+  const labels = ['สร้างคำขอ', bad ? statusInfo[status].label : 'อนุมัติที่ Core', 'Core ดำเนินการ']
   return <ol className="stepper" aria-label="สถานะคำขอ">
     {labels.map((label, i) => {
       const state = bad && i === 1 ? 'bad' : bad && i === 2 ? 'todo' : i < reached || status === 'executed' ? 'done' : i === reached ? 'current' : 'todo'
@@ -384,8 +384,8 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
     if (!draft) return
     setDialog(undefined)
     // SVC-OPS-1229 แพ็ก 1 ร่างถูกส่งให้ผู้อนุมัติในหน้าอนุมัติของ Core ทันที (ส่งไม่สำเร็จ = กดส่งอีกครั้งได้)
-    if (draft.approvalRequest && !draft.approvalRequest.sent) setError(`สร้างร่างแล้ว แต่ส่งให้ผู้อนุมัติไม่สำเร็จ: ${draft.approvalRequest.message}`)
-    else setStatus('สร้างร่างคำขอแล้ว และส่งให้ผู้อนุมัติในหน้าอนุมัติของ Core แล้ว ส่งที่อยู่หน้าอนุมัติให้ผู้อนุมัติคนที่สอง')
+    if (draft.approvalRequest && !draft.approvalRequest.sent) setError(`สร้างคำขอแล้ว แต่ส่งให้ผู้อนุมัติไม่สำเร็จ: ${draft.approvalRequest.message}`)
+    else setStatus('สร้างคำขอแล้ว และส่งให้ผู้อนุมัติในหน้าอนุมัติของ Core แล้ว ส่งที่อยู่หน้าอนุมัติให้ผู้อนุมัติคนที่สอง')
     // ตั้งร่างใหม่ก่อนเปลี่ยนมุมมอง: effect ของ view จะโหลดรายการด้วย draftId นี้ ไม่ย้อนไปเปิดร่างเดิม (RBAC-203d)
     openingDraft.current = draft.id
     setDraftId(draft.id)
@@ -432,7 +432,7 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
   async function cancelDraft(draft: Draft, body: Record<string, unknown>) {
     if (!(await post(`/provision/drafts/${draft.id}/cancel`, body))) return
     setDialog(undefined)
-    setStatus('ยกเลิกร่างแล้ว หากผู้อนุมัติอนุมัติไปแล้ว ให้ขอเพิกถอนที่ Core')
+    setStatus('ยกเลิกคำขอแล้ว หากผู้อนุมัติอนุมัติไปแล้ว ให้ขอเพิกถอนที่ Core')
     await refreshAfter(draft.id)
   }
 
@@ -441,7 +441,7 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
     const result = await post<{ draft: Draft, superseded: Draft }>(`/provision/drafts/${draft.id}/retarget`, body)
     if (!result) return
     setDialog(undefined)
-    setStatus('เปลี่ยนผู้ใช้เป้าหมายแล้ว ร่างเดิมถูกยกเลิก ร่างใหม่มีรหัสอ้างอิงการอนุมัติและคีย์กันส่งซ้ำใหม่ ต้องส่งให้ผู้อนุมัติอนุมัติใหม่ที่ Core และแจ้งเพิกถอนการอนุมัติเดิม (ถ้ามี)')
+    setStatus('เปลี่ยนผู้ใช้เป้าหมายแล้ว คำขอเดิมถูกยกเลิก คำขอใหม่มีรหัสอ้างอิงการอนุมัติและคีย์กันส่งซ้ำใหม่ ต้องส่งให้ผู้อนุมัติอนุมัติใหม่ที่ Core และแจ้งเพิกถอนการอนุมัติเดิม (ถ้ามี)')
     openingDraft.current = result.draft.id
     setDraftId(result.draft.id)
     await loadDrafts(result.draft.id)
@@ -450,7 +450,7 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
 
   const nav: { id: View, label: string }[] = [
     { id: 'tenants', label: 'บริษัท' },
-    { id: 'drafts', label: 'ร่างและสถานะอนุมัติ' },
+    { id: 'drafts', label: 'คำขอและสถานะอนุมัติ' },
     { id: 'audit', label: 'ประวัติผู้ให้บริการ' },
   ]
   const draft = drafts?.find((row) => row.id === draftId)
@@ -483,7 +483,7 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
         <div className="search"><Icon name="search" size={17} />
           <input type="search" aria-label="ค้นหาบริษัท" value={search} disabled={disabled} placeholder="ค้นหาชื่อหรือรหัสบริษัท" onChange={(e) => setSearch(e.target.value)} /></div>
         <button className="btn primary block new-btn" disabled={disabled || !core} onClick={() => { setDialogError(''); setDialog({ kind: 'create' }) }}><Icon name="plus" size={17} />สร้างบริษัทใหม่</button>
-        {disabled ? <EmptyState icon="alert" title={core.message} hint="ตั้งค่าการเชื่อมต่อ Core ก่อนจึงดูรายชื่อและสร้างร่างคำขอได้" />
+        {disabled ? <EmptyState icon="alert" title={core.message} hint="ตั้งค่าการเชื่อมต่อ Core ก่อนจึงดูรายชื่อและสร้างคำขอได้" />
           : !tenants ? <Skeleton rows={5} /> : <>
             <p className="list-meta" aria-live="polite">{loading ? 'กำลังค้นหา…' : `${tenants.length} บริษัท${nextCursor ? ' (ยังมีต่อ)' : ''}`}</p>
             {tenants.length === 0 && !loading && <EmptyState icon="search" title="ไม่พบบริษัท" hint="ลองค้นด้วยชื่อหรือรหัสอื่น" />}
@@ -538,9 +538,9 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
     </div>}
 
     {view === 'drafts' && <div className="split staff-split">
-      <section className="panel" aria-label="รายการร่างคำขอ">
-        <div className="panel-head"><h2>ร่างคำขอ</h2><button className="btn ghost" onClick={() => void loadDrafts()}><Icon name="refresh" size={16} />โหลดใหม่</button></div>
-        {!drafts ? <Skeleton rows={4} /> : drafts.length === 0 ? <EmptyState icon="inbox" title="ยังไม่มีร่างคำขอ" hint="สร้างร่างจากแท็บ “บริษัท”" /> :
+      <section className="panel" aria-label="รายการคำขอ">
+        <div className="panel-head"><h2>คำขอ</h2><button className="btn ghost" onClick={() => void loadDrafts()}><Icon name="refresh" size={16} />โหลดใหม่</button></div>
+        {!drafts ? <Skeleton rows={4} /> : drafts.length === 0 ? <EmptyState icon="inbox" title="ยังไม่มีคำขอ" hint="สร้างคำขอจากแท็บ “บริษัท”" /> :
           <ul className="company-list">{drafts.map((row) => <li key={row.id}>
             <button aria-pressed={row.id === draftId} onClick={() => void openDraft(row.id)}>
               <strong>{operationLabel[row.operation]}</strong>
@@ -552,9 +552,9 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
         <div className="detail-head"><div><h2>{operationLabel[draft.operation]}</h2><p className="code">{draft.tenantLabel}</p></div><StatusChip status={draft.status} /></div>
         <Stepper status={draft.status} />
         {draft.lastErrorMessage && ['drafted', 'unconfirmed', 'failed'].includes(draft.status) && <Alert tone="error">{draft.lastErrorCode ? <><b>{codeText(draft.lastErrorCode)}</b> · </> : null}{draft.lastErrorMessage}</Alert>}
-        {links?.supersededBy && <div className="callout warn"><Icon name="alert" /><span>ร่างนี้ถูกยกเลิกเพราะเปลี่ยนผู้ใช้เป้าหมาย การอนุมัติของร่างนี้ใช้กับเป้าหมายใหม่ไม่ได้{' '}
-          <button type="button" className="btn ghost" onClick={() => void openDraft(links.supersededBy!)}>เปิดร่างใหม่ #{shortId(links.supersededBy)}</button></span></div>}
-        {links?.supersedes && ['drafted', 'approved'].includes(draft.status) && <div className="callout"><Icon name="info" /><span>ร่างนี้สร้างแทนร่าง #{shortId(links.supersedes)} หลังเปลี่ยนผู้ใช้เป้าหมาย ต้องได้รับอนุมัติใหม่ที่ Core</span></div>}
+        {links?.supersededBy && <div className="callout warn"><Icon name="alert" /><span>คำขอนี้ถูกยกเลิกเพราะเปลี่ยนผู้ใช้เป้าหมาย การอนุมัติของคำขอนี้ใช้กับเป้าหมายใหม่ไม่ได้{' '}
+          <button type="button" className="btn ghost" onClick={() => void openDraft(links.supersededBy!)}>เปิดคำขอใหม่ #{shortId(links.supersededBy)}</button></span></div>}
+        {links?.supersedes && ['drafted', 'approved'].includes(draft.status) && <div className="callout"><Icon name="info" /><span>คำขอนี้สร้างแทนคำขอ #{shortId(links.supersedes)} หลังเปลี่ยนผู้ใช้เป้าหมาย ต้องได้รับอนุมัติใหม่ที่ Core</span></div>}
         {draft.status === 'unconfirmed' && <div className="callout warn"><Icon name="alert" /><span>ผลจาก Core ยังไม่ชัดเจน (อาจ commit แล้ว) ให้ลองส่งซ้ำด้วยคีย์เดิม Core จะคืนผลเดิมโดยไม่ทำซ้ำ</span></div>}
         {draft.status === 'executed' && draft.result && <div className="callout ok"><Icon name="check" /><span>
           Core ดำเนินการแล้ว{typeof draft.result.tenantCode === 'string' ? ` · รหัสบริษัท ${draft.result.tenantCode}` : ''}{typeof draft.result.databaseName === 'string' ? ` · สร้างฐานข้อมูล ${draft.result.databaseName} แล้ว` : ''}{typeof draft.result.rbacRevision === 'number' ? ` · รุ่นข้อมูลสิทธิ์ ${draft.result.rbacRevision}` : ''}</span></div>}
@@ -594,14 +594,14 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
             onClick={() => { setDialogError(''); setDialog({ kind: 'submit', draft }) }}><Icon name="send" size={16} />{draft.status === 'unconfirmed' ? 'ลองส่งซ้ำ (คีย์เดิม)' : 'ส่งไป Core'}</button>}
           {['drafted', 'approved'].includes(draft.status) && !draft.maybeSent && draft.operation !== 'create_tenant' && draft.tenantId && <button className="btn" disabled={busy || disabled || !links}
             onClick={() => { setDialogError(''); setDialog({ kind: 'retarget', draft, target: links?.target ?? null }) }}><Icon name="user" size={16} />เปลี่ยนผู้ใช้เป้าหมาย</button>}
-          {['drafted', 'approved'].includes(draft.status) && !draft.maybeSent && <button className="btn danger-outline" disabled={busy} onClick={() => { setDialogError(''); setDialog({ kind: 'cancel', draft }) }}>ยกเลิกร่าง</button>}
+          {['drafted', 'approved'].includes(draft.status) && !draft.maybeSent && <button className="btn danger-outline" disabled={busy} onClick={() => { setDialogError(''); setDialog({ kind: 'cancel', draft }) }}>ยกเลิกคำขอ</button>}
         </div>
         {draft.status === 'drafted' && <p className="hint">ส่งไป Core ได้เมื่อผู้อนุมัติอนุมัติแล้ว กด “ตรวจสถานะอนุมัติที่ Core” ก่อน</p>}
         {draft.status === 'executed' && (draft.operation === 'reissue_super_user_invite' || typeof draft.result?.firstSuperUserUsername === 'string') && <p className="hint">
           ลิงก์เชิญแสดงครั้งเดียวตอนส่งสำเร็จ ระบบไม่เก็บไว้ ถ้าลิงก์หายหรือหมดอายุ ไปที่แท็บ “บริษัท” แล้วกด “ออกลิงก์เชิญ Super User ใหม่”</p>}
         <h3 className="section-title">ไทม์ไลน์ของคำขอนี้</h3>
         {draftTimeline ? <Timeline rows={draftTimeline} /> : <Skeleton rows={3} />}
-      </section> : <section className="panel detail"><EmptyState icon="shield" title="เลือกร่างคำขอ" hint="ดูสถานะ ร่าง → อนุมัติที่ Core → Core ดำเนินการ และส่งไป Core ได้ที่นี่" /></section>}
+      </section> : <section className="panel detail"><EmptyState icon="shield" title="เลือกคำขอ" hint="ดูสถานะ สร้างคำขอ → อนุมัติที่ Core → Core ดำเนินการ และส่งไป Core ได้ที่นี่" /></section>}
     </div>}
 
     {view === 'audit' && <section className="panel" aria-label="ประวัติผู้ให้บริการ">
@@ -635,13 +635,13 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
   const [invite, setInvite] = useState(true) // SVC-OPS-1229 แพ็ก 1 ค่าตั้งต้น: ลูกค้ายังไม่มีบัญชี (ส่งลิงก์เชิญ)
   useRestoreFocus() // UIFIX2 S-M5 ปิดกล่องแล้วคืนโฟกัสให้ปุ่มที่เปิด
   const danger = dialog.kind === 'cancel' || (dialog.kind === 'super' && dialog.action === 'revoke')
-  const title = dialog.kind === 'create' ? 'สร้างร่าง: บริษัทใหม่ + Super User คนแรก'
-    : dialog.kind === 'reissue' ? 'สร้างร่าง: ออกลิงก์เชิญ Super User คนแรกใหม่'
-    : dialog.kind === 'super' ? (dialog.action === 'assign' ? 'สร้างร่าง: แต่งตั้ง Super User' : 'สร้างร่าง: ถอน Super User')
+  const title = dialog.kind === 'create' ? 'สร้างบริษัทใหม่ + Super User คนแรก'
+    : dialog.kind === 'reissue' ? 'ออกลิงก์เชิญ Super User คนแรกใหม่'
+    : dialog.kind === 'super' ? (dialog.action === 'assign' ? 'แต่งตั้ง Super User' : 'ถอน Super User')
       : dialog.kind === 'retarget' ? 'เปลี่ยนผู้ใช้เป้าหมาย (ต้องอนุมัติใหม่)'
-        : dialog.kind === 'submit' ? (dialog.draft.status === 'unconfirmed' ? 'ลองส่งซ้ำไป Core' : 'ส่งไป Core') : 'ยกเลิกร่างคำขอ'
+        : dialog.kind === 'submit' ? (dialog.draft.status === 'unconfirmed' ? 'ลองส่งซ้ำไป Core' : 'ส่งไป Core') : 'ยกเลิกคำขอ'
   const context = dialog.kind === 'create' ? 'บริษัทใหม่' : dialog.kind === 'super' || dialog.kind === 'reissue' ? dialog.detail.tenant.companyName : dialog.draft.tenantLabel
-  const action = dialog.kind === 'submit' ? 'ส่งไป Core' : dialog.kind === 'cancel' ? 'ยกเลิกร่าง' : dialog.kind === 'retarget' ? 'ยกเลิกร่างนี้และสร้างร่างใหม่' : 'สร้างร่างคำขอ'
+  const action = dialog.kind === 'submit' ? 'ส่งไป Core' : dialog.kind === 'cancel' ? 'ยกเลิกคำขอ' : dialog.kind === 'retarget' ? 'ยกเลิกคำขอนี้และสร้างใหม่' : dialog.kind === 'create' ? 'สร้าง' : 'ส่งขออนุมัติ'
   const icon: keyof typeof icons = danger ? 'alert' : dialog.kind === 'submit' ? 'send' : 'check'
   const picking = dialog.kind === 'super' || dialog.kind === 'retarget'
 
@@ -718,7 +718,7 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
       </>}
 
       {dialog.kind === 'retarget' && <>
-        <div className="callout warn"><Icon name="alert" /><span>การอนุมัติผูกกับผู้ใช้เป้าหมายเดิม จึง<b>ใช้กับคนใหม่ไม่ได้</b> ระบบจะยกเลิกร่างนี้และสร้างร่างใหม่ (รหัสอ้างอิงการอนุมัติและคีย์กันส่งซ้ำใหม่) ต้องส่งให้ผู้อนุมัติอนุมัติใหม่ที่ Core และแจ้งเพิกถอนการอนุมัติเดิม (ถ้ามี)</span></div>
+        <div className="callout warn"><Icon name="alert" /><span>การอนุมัติผูกกับผู้ใช้เป้าหมายเดิม จึง<b>ใช้กับคนใหม่ไม่ได้</b> ระบบจะยกเลิกคำขอนี้และสร้างคำขอใหม่ (รหัสอ้างอิงการอนุมัติและคีย์กันส่งซ้ำใหม่) ต้องส่งให้ผู้อนุมัติอนุมัติใหม่ที่ Core และแจ้งเพิกถอนการอนุมัติเดิม (ถ้ามี)</span></div>
         <Facts items={[
           ['รายการ', operationLabel[dialog.draft.operation]],
           ['เป้าหมายเดิม', dialog.target ? <span>{dialog.target.displayName ?? 'ไม่มีชื่อที่แสดง'} <span className="code">#{shortId(dialog.target.userId)}</span></span> : <span className="code">{shortValue(String(dialog.draft.summary.userId))}</span>],
@@ -729,20 +729,20 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
 
       {(dialog.kind === 'create' || dialog.kind === 'reissue' || picking) && <>
         <label><span>รหัสอ้างอิงหลักฐานยืนยัน <span className="req">(จำเป็น)</span></span><input name="confirmationRef" required pattern={uuidPattern} placeholder="UUID จากทะเบียนอนุมัติของ Core" title="UUID" />
-          <span className="hint">{dialog.kind === 'retarget' ? 'หลักฐานต้องระบุผู้ใช้คนใหม่ ห้ามใช้รหัสของร่างเดิม' : 'อ้างหลักฐานจากเจ้าของบริษัทลูกค้า ไม่ใส่ข้อมูลอ่อนไหวในช่องเหตุผล'}</span></label>
+          <span className="hint">{dialog.kind === 'retarget' ? 'หลักฐานต้องระบุผู้ใช้คนใหม่ ห้ามใช้รหัสของคำขอเดิม' : 'อ้างหลักฐานจากเจ้าของบริษัทลูกค้า ไม่ใส่ข้อมูลอ่อนไหวในช่องเหตุผล'}</span></label>
         <Reason hint="เหตุผลทางธุรกิจ (ไม่ใส่ข้อมูลอ่อนไหว ใช้รหัสอ้างอิงแทน)" />
-        <p className="hint">ขั้นนี้สร้างร่างและส่งสรุปให้ผู้อนุมัติในหน้าอนุมัติของ Core ทันที ยังไม่มีอะไรเปลี่ยนในบริษัทจนกว่าผู้อนุมัติอนุมัติและคุณกดส่งไป Core</p>
+        <p className="hint">กดแล้วระบบส่งสรุปให้ผู้อนุมัติในหน้าอนุมัติของ Core ทันที ยังไม่มีอะไรเปลี่ยนในบริษัทจนกว่าผู้อนุมัติอนุมัติและคุณกดส่งไป Core</p>
       </>}
 
       {dialog.kind === 'submit' && <>
-        <Facts items={[['รายการ', operationLabel[dialog.draft.operation]], ['บริษัท', dialog.draft.tenantLabel], ['เหตุผลของร่าง', <span className="note">{dialog.draft.reason}</span>], ['ส่งแล้ว', `${dialog.draft.attemptCount} ครั้ง`]]} />
+        <Facts items={[['รายการ', operationLabel[dialog.draft.operation]], ['บริษัท', dialog.draft.tenantLabel], ['เหตุผลของคำขอ', <span className="note">{dialog.draft.reason}</span>], ['ส่งแล้ว', `${dialog.draft.attemptCount} ครั้ง`]]} />
         {dialog.draft.status === 'unconfirmed' && <div className="callout"><Icon name="info" /><span>ส่งซ้ำด้วยคีย์กันส่งซ้ำเดิม ถ้า Core ทำสำเร็จไปแล้วจะคืนผลเดิม ไม่สร้างซ้ำ</span></div>}
         <Reason label="เหตุผลที่ส่งตอนนี้" hint="บันทึกใน audit ผู้ให้บริการ" />
         <label className="check"><input type="checkbox" required /><span>ฉันตรวจรายละเอียดแล้ว และผู้อนุมัติ (คนละคนกับฉัน) อนุมัติรายการนี้ใน Core แล้ว</span></label>
       </>}
 
       {dialog.kind === 'cancel' && <>
-        <p className="hint">ยกเลิกเฉพาะร่างฝั่งคอนโซล หากผู้อนุมัติอนุมัติไปแล้ว ให้แจ้งเพิกถอนที่ Core</p>
+        <p className="hint">ยกเลิกเฉพาะคำขอฝั่งคอนโซล หากผู้อนุมัติอนุมัติไปแล้ว ให้แจ้งเพิกถอนที่ Core</p>
         <Reason hint="บันทึกใน audit ผู้ให้บริการ" />
       </>}
 

@@ -126,7 +126,7 @@ test('SVC-OPS-1229 แพ็ก 1: ร่างส่งให้ผู้อน
     const detail = (await api(`/provision/drafts/${created.id}`, 200, undefined, owner)).payload
     assert.equal(detail.handoff, null, 'ร่างแบบเชิญไม่มีข้อมูลสำหรับสคริปต์ (อนุมัติที่หน้าอนุมัติเท่านั้น)')
     assert.equal(detail.approverPortal.url, `${CORE_APP}/#approver`)
-    assert.ok(detail.approverPortal.steps.some((step: string) => /ไม่ใช่ผู้สร้างร่าง/.test(step)))
+    assert.ok(detail.approverPortal.steps.some((step: string) => /ไม่ใช่ผู้สร้างคำขอ/.test(step)))
     assert.deepEqual(detail.timeline.map((e: Json) => [e.action, e.outcome]), [['draft_created', 'drafted'], ['approval_requested', 'sent']])
     // ส่งให้ผู้อนุมัติอีกครั้ง = Core คืนสถานะเดิม
     const again = (await api(`/provision/drafts/${created.id}/request-approval`, 200, {}, owner)).payload

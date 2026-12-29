@@ -321,15 +321,15 @@ async function record(db: Queryable, staff: Pick<Staff, 'id' | 'display_name'>, 
 // เงื่อนไขนี้ไม่ครอบ submitting/unconfirmed หรือร่างที่ maybe_sent จึงไม่แตะข้อมูลที่ใช้ตรวจผลกับ Core
 const staleSql = `status IN ('drafted', 'approved') AND NOT maybe_sent AND expires_at <= now()`
 const draftColumns = `*, (${staleSql}) AS stale`
-export const expiredMessage = 'ร่างหมดอายุแล้ว (24 ชั่วโมง) กรุณาสร้างร่างใหม่และขออนุมัติใหม่'
+export const expiredMessage = 'คำขอหมดอายุแล้ว (24 ชั่วโมง) กรุณาสร้างคำขอใหม่และขออนุมัติใหม่'
 // ผู้กระทำของงานระบบใน audit: staff_id ต้องอ้างบัญชีจริง (FK) จึงใช้ผู้ขอของร่าง แต่ชื่อ/รายละเอียดบอกชัดว่าเป็นระบบ
-export const systemActorName = 'ระบบ (ร่างหมดอายุ)'
+export const systemActorName = 'ระบบ (คำขอหมดอายุ)'
 
 async function loadDraft(db: Queryable, id: string, lock = false) {
   const { rows } = await db.query<DraftRow>(
-    `SELECT ${draftColumns} FROM dooldoo_service.provision_draft WHERE id = $1${lock ? ' FOR UPDATE' : ''}`, [uuid(id, 'ร่างคำขอ')],
+    `SELECT ${draftColumns} FROM dooldoo_service.provision_draft WHERE id = $1${lock ? ' FOR UPDATE' : ''}`, [uuid(id, 'คำขอ')],
   )
-  if (!rows[0]) throw new HttpError('ไม่พบร่างคำขอ', 404)
+  if (!rows[0]) throw new HttpError('ไม่พบคำขอ', 404)
   return rows[0]
 }
 
@@ -426,7 +426,7 @@ export function approverPortal(env: NodeJS.ProcessEnv = process.env) {
   return {
     url, problem,
     steps: [
-      'ส่งที่อยู่หน้าอนุมัตินี้ให้ผู้อนุมัติคนที่สอง (ต้องไม่ใช่ผู้สร้างร่าง)',
+      'ส่งที่อยู่หน้าอนุมัตินี้ให้ผู้อนุมัติคนที่สอง (ต้องไม่ใช่ผู้สร้างคำขอ)',
       'ผู้อนุมัติเข้าสู่ระบบด้วยบัญชี Dooldoo ของตัวเอง ที่ลงทะเบียนเป็นผู้อนุมัติกับฝ่ายปฏิบัติการแล้ว',
       'ผู้อนุมัติตรวจสรุปคำขอ ใส่เลขอ้างอิงหลักฐานจากเจ้าของบริษัท ยืนยันรหัสผ่าน แล้วกดอนุมัติ',
       'กลับมาที่หน้านี้ กด "ตรวจสถานะอนุมัติ" แล้ว "ส่งไป Core" ภายใน 24 ชั่วโมง',
@@ -589,7 +589,7 @@ async function sendForApproval(ctx: Context, id: string): Promise<{ sent: boolea
 export async function requestApprovalAgain(ctx: Context, id: string) {
   const row = await loadDraft(ctx.db, id)
   await rejectIfStale(ctx, row, 'check')
-  if (row.status !== 'drafted' || row.maybe_sent) throw new HttpError('ส่งให้ผู้อนุมัติได้เฉพาะร่างที่ยังรออนุมัติ', 409)
+  if (row.status !== 'drafted' || row.maybe_sent) throw new HttpError('ส่งให้ผู้อนุมัติได้เฉพาะคำขอที่ยังรออนุมัติ', 409)
   const approvalRequest = await sendForApproval(ctx, row.id)
   return { draft: publicDraft(await loadDraft(ctx.db, id)), approvalRequest }
 }
@@ -646,11 +646,11 @@ export async function retargetDraft(ctx: Context, id: string, body: Record<strin
 }
 
 export function assertRetargetable(row: Pick<DraftRow, 'operation' | 'status' | 'maybe_sent' | 'tenant_id' | 'payload'>, userId: string) {
-  if (row.operation !== 'assign_super_user' && row.operation !== 'revoke_super_user') throw new HttpError('เปลี่ยนผู้ใช้เป้าหมายได้เฉพาะร่างแต่งตั้งหรือถอน Super User', 409)
+  if (row.operation !== 'assign_super_user' && row.operation !== 'revoke_super_user') throw new HttpError('เปลี่ยนผู้ใช้เป้าหมายได้เฉพาะคำขอแต่งตั้งหรือถอน Super User', 409)
   if (!['drafted', 'approved'].includes(row.status) || row.maybe_sent || !row.tenant_id) {
-    throw new HttpError('เปลี่ยนผู้ใช้เป้าหมายได้เฉพาะร่างที่ยังไม่เคยส่งไป Core', 409)
+    throw new HttpError('เปลี่ยนผู้ใช้เป้าหมายได้เฉพาะคำขอที่ยังไม่เคยส่งไป Core', 409)
   }
-  if (row.payload.userId === userId) throw new HttpError('ผู้ใช้ที่เลือกเป็นเป้าหมายเดิมของร่างนี้อยู่แล้ว', 409)
+  if (row.payload.userId === userId) throw new HttpError('ผู้ใช้ที่เลือกเป็นเป้าหมายเดิมของคำขอนี้อยู่แล้ว', 409)
 }
 
 export async function cancelDraft(ctx: Context, id: string, body: Record<string, unknown>) {
@@ -663,7 +663,7 @@ export async function cancelDraft(ctx: Context, id: string, body: Record<string,
       return undefined
     }
     if (!['drafted', 'approved'].includes(draft.status) || draft.maybe_sent) {
-      throw new HttpError('ยกเลิกได้เฉพาะร่างที่ยังไม่เคยส่งไป Core', 409)
+      throw new HttpError('ยกเลิกได้เฉพาะคำขอที่ยังไม่เคยส่งไป Core', 409)
     }
     await tx.query(`UPDATE dooldoo_service.provision_draft SET status = 'cancelled', ${scrubTaxIdSql()}, updated_at = now() WHERE id = $1`, [draft.id])
     await record(tx, ctx.staff, { draftId: draft.id, action: 'cancelled', tenantId: draft.tenant_id, outcome: 'cancelled', detail: { reason } })
@@ -677,7 +677,7 @@ export async function cancelDraft(ctx: Context, id: string, body: Record<string,
 export async function checkApproval(ctx: Context, id: string) {
   const draft = await loadDraft(ctx.db, id)
   await rejectIfStale(ctx, draft, 'check')
-  if (!['drafted', 'approved'].includes(draft.status)) throw new HttpError('ร่างนี้ไม่ต้องตรวจสถานะอนุมัติแล้ว', 409)
+  if (!['drafted', 'approved'].includes(draft.status)) throw new HttpError('คำขอนี้ไม่ต้องตรวจสถานะอนุมัติแล้ว', 409)
   const result = await viaCore(() => client(ctx).getApproval({ sessionToken: ctx.token }, draft.approval_id))
   const state = result.status === 200 ? safeText(result.body.status, 30) : ''
   // voided = Core ปิด approval เพราะปฏิเสธคำขอแบบ final (RBAC-204) ส่งซ้ำไม่ได้แล้ว
@@ -701,15 +701,15 @@ export async function checkApproval(ctx: Context, id: string) {
 type Outcome = { status: DraftStatus, ok: boolean, sent: boolean, code?: string, message?: string, resend?: boolean }
 
 export const definitive: Record<string, string> = {
-  IDEMPOTENCY_CONFLICT: 'คีย์เดิมถูกใช้กับข้อมูลอื่น ให้สร้างร่างใหม่',
+  IDEMPOTENCY_CONFLICT: 'คีย์เดิมถูกใช้กับข้อมูลอื่น ให้สร้างคำขอใหม่',
   REPLAY_WINDOW_EXPIRED: 'พ้นช่วงเก็บผลของ Core แล้ว ตรวจ ledger กับผู้ดูแลก่อนสร้างรายการใหม่',
-  STALE_RBAC_REVISION: 'ข้อมูลสิทธิ์ของบริษัทเปลี่ยนไปหลังสร้างร่าง ให้สร้างร่างใหม่และขออนุมัติใหม่',
+  STALE_RBAC_REVISION: 'ข้อมูลสิทธิ์ของบริษัทเปลี่ยนไปหลังสร้างคำขอ ให้สร้างคำขอใหม่และขออนุมัติใหม่',
   LAST_SUPER_USER: 'ต้องเหลือ Super User ที่ใช้งานได้อย่างน้อยหนึ่งคน',
   STATE_CONFLICT: 'สถานะบริษัทขัดกับคำขอนี้',
   TARGET_NOT_ELIGIBLE: 'บัญชีหรือหลักฐานยืนยันของผู้รับสิทธิ์ใช้ไม่ได้',
   // FIX-1224-B (B-11) รหัสจากรุ่นก่อน (ไม่มีแล้วใน Core ปัจจุบัน) แสดงเป็นข้อความที่ผู้ใช้ต้องทำต่อ ไม่มีคำศัพท์ภายใน
-  CUTOVER_NOT_READY: 'บริษัทนี้ยังทำรายการนี้ไม่ได้ ให้สร้างร่างใหม่และขออนุมัติใหม่',
-  CUTOVER_GATE_MISSING: 'การอนุมัตินี้ใช้ไม่ได้แล้ว ให้สร้างร่างใหม่และขออนุมัติใหม่',
+  CUTOVER_NOT_READY: 'บริษัทนี้ยังทำรายการนี้ไม่ได้ ให้สร้างคำขอใหม่และขออนุมัติใหม่',
+  CUTOVER_GATE_MISSING: 'การอนุมัตินี้ใช้ไม่ได้แล้ว ให้สร้างคำขอใหม่และขออนุมัติใหม่',
 }
 
 // FIX-1224-B (B-11) ข้อความผิดพลาดที่บันทึกไว้จากรุ่นก่อนอาจมีคำศัพท์ภายใน (ชื่อระบบสิทธิ์ ชื่อขั้นย้ายระบบ) แปลง ณ จุดแสดงผล
@@ -718,7 +718,7 @@ export const internalTerms = /rbac|cutover|legacy|shadow\s*diff|ระบบส�
 export function displayError(code: string | null, message: string | null) {
   if (!message) return message
   if (code && definitive[code] && internalTerms.test(message)) return definitive[code]
-  if (internalTerms.test(message)) return 'Core ปฏิเสธคำขอนี้ ให้สร้างร่างใหม่หรือแจ้งผู้ดูแลพร้อมเลขอ้างอิงคำขอ'
+  if (internalTerms.test(message)) return 'Core ปฏิเสธคำขอนี้ ให้สร้างคำขอใหม่หรือแจ้งผู้ดูแลพร้อมเลขอ้างอิงคำขอ'
   return message
 }
 
@@ -779,7 +779,7 @@ export async function submitDraft(ctx: Context, id: string, body: Record<string,
   const draft = await ctx.db.transaction(async (tx) => {
     const row = await loadDraft(tx, id, true)
     const now = Date.now()
-    if ((CLOSED_DRAFT_STATUSES as readonly string[]).includes(row.status)) throw new HttpError('ร่างนี้ปิดแล้ว ส่งซ้ำไม่ได้', 409)
+    if ((CLOSED_DRAFT_STATUSES as readonly string[]).includes(row.status)) throw new HttpError('คำขอนี้ปิดแล้ว ส่งซ้ำไม่ได้', 409)
     const age = now - new Date(row.created_at).getTime()
     const everSent = row.maybe_sent || row.status === 'submitting'
     // ตัดสินหมดอายุด้วยนาฬิกาฐานข้อมูล (stale) แล้ว commit การเปลี่ยนเป็น expired ก่อนปฏิเสธ (เดิม throw ใน transaction ทำให้ถูก rollback)
@@ -852,7 +852,7 @@ export async function submitDraft(ctx: Context, id: string, body: Record<string,
     return {
       draft: publicDraft(await loadDraft(tx, id)), ok: outcome.ok,
       message: outcome.ok
-        ? (lostLink ? 'Core คืนผลเดิมของรายการนี้ ลิงก์เชิญแสดงได้ครั้งเดียว ถ้าลิงก์หาย ให้สร้างร่างออกลิงก์เชิญใหม่' : result?.replay ? 'Core คืนผลเดิมของรายการนี้ (replay)' : 'Core ดำเนินการแล้ว')
+        ? (lostLink ? 'Core คืนผลเดิมของรายการนี้ ลิงก์เชิญแสดงได้ครั้งเดียว ถ้าลิงก์หาย ให้สร้างคำขอออกลิงก์เชิญใหม่' : result?.replay ? 'Core คืนผลเดิมของรายการนี้ (replay)' : 'Core ดำเนินการแล้ว')
         : outcome.message,
       ...(invitation ? { invitation } : {}),
     }

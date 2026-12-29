@@ -98,7 +98,7 @@ export function TenantMembers({ tenantId, companyName, onSessionEnd }: { tenantI
 // เกณฑ์ตรงกับ targetProblem ใน src/provisioning.ts (backend ตรวจซ้ำ และ Core ตรวจอีกครั้งตอนยืนยันจริง)
 export type PickOperation = 'assign_super_user' | 'revoke_super_user'
 export function pickProblem(member: Pick<Member, 'status' | 'isSuperUser'>, operation: PickOperation, mode: Page['rbacMode'], current?: string, userId?: string) {
-  if (current && userId === current) return 'เป้าหมายเดิมของร่างนี้'
+  if (current && userId === current) return 'เป้าหมายเดิมของคำขอนี้'
   if (operation === 'assign_super_user') {
     if (member.status !== 'active') return `${statusLabel[member.status].label} · แต่งตั้งไม่ได้`
     if (mode === 'rbac' && member.isSuperUser) return 'เป็น Super User อยู่แล้ว'

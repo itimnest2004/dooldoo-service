@@ -6,8 +6,8 @@ export const actionLabels: Record<string, string> = {
   grant: 'อนุญาตโมดูล', revoke: 'ถอนสิทธิ์โมดูล', approve: 'อนุมัติคำขอโมดูล', reject: 'ปฏิเสธคำขอโมดูล',
   add_staff: 'เพิ่มเจ้าหน้าที่', disable_staff: 'ระงับเจ้าหน้าที่', enable_staff: 'เปิดบัญชีเจ้าหน้าที่', rename_staff: 'แก้ชื่อเจ้าหน้าที่',
   staff_permissions: 'แก้สิทธิ์เจ้าหน้าที่', reset_password: 'รีเซ็ตรหัสผ่าน', change_password: 'เปลี่ยนรหัสผ่าน',
-  draft_created: 'สร้างร่าง', submit: 'ส่งไป Core', retry: 'ส่งซ้ำไป Core', result: 'ผลจาก Core', executed: 'Core ดำเนินการแล้ว',
-  stale_result: 'ผลของรอบเก่า', approval_checked: 'ตรวจสถานะอนุมัติ', cancelled: 'ยกเลิกร่าง', superseded: 'เปลี่ยนผู้ใช้เป้าหมาย', expired: 'ร่างหมดอายุ',
+  draft_created: 'สร้างคำขอ', submit: 'ส่งไป Core', retry: 'ส่งซ้ำไป Core', result: 'ผลจาก Core', executed: 'Core ดำเนินการแล้ว',
+  stale_result: 'ผลของรอบเก่า', approval_checked: 'ตรวจสถานะอนุมัติ', cancelled: 'ยกเลิกคำขอ', superseded: 'เปลี่ยนผู้ใช้เป้าหมาย', expired: 'คำขอหมดอายุ',
   approval_requested: 'ส่งให้ผู้อนุมัติในหน้าอนุมัติของ Core', // SVC-OPS-1229 แพ็ก 1
   // CON-SUPPORT / SVC-REDESIGN
   'support.request': 'ขอเข้าช่วยเหลือ', 'support.approve': 'อนุมัติเข้าช่วยเหลือฉุกเฉิน', 'support.reject': 'ปฏิเสธเข้าช่วยเหลือ',

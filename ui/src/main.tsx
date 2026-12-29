@@ -190,7 +190,7 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
         {page === 'companies' && (route.id ? <CompanyPage key={route.id} ctx={ctx} id={route.id} tab={route.tab} /> : <CompaniesPage ctx={ctx} />)}
         {page === 'users' && (route.id ? <UserPage key={route.id} ctx={ctx} id={route.id} /> : <UsersPage key={route.params.get('q') ?? ''} ctx={ctx} q={route.params.get('q') ?? ''} />)}
         {page === 'provision' && owner && <>
-          <PageHeader title="สร้างบริษัท / Super User" purpose="ร่างคำขอสร้างบริษัทหรือเปลี่ยน Super User แล้วส่งให้ผู้อนุมัติยืนยันที่ Core (ขั้นตอนเดิม ไม่อนุมัติในคอนโซล)" />
+          <PageHeader title="สร้างบริษัท / Super User" purpose="สร้างบริษัทหรือเปลี่ยน Super User แล้วส่งให้ผู้อนุมัติยืนยันที่ Core (ขั้นตอนเดิม ไม่อนุมัติในคอนโซล)" />
           <ProvisionPanel csrf={csrf} onSessionEnd={onSessionEnd} />
         </>}
         {page === 'audit' && owner && <>

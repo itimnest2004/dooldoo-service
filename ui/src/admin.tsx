@@ -84,8 +84,8 @@ export function OverviewPanel({ staff, onNavigate, onSessionEnd }: {
           hint={data.newCompanies30d === null ? 'ไม่ทราบวันที่สร้าง' : `ใหม่ใน 30 วัน ${data.newCompanies30d} บริษัท`} />
         <Stat icon="inbox" label="คำขอเปิดใช้รอตัดสิน" value={data.openRequests} tone={data.openRequests ? 'alert' : undefined} onClick={() => onNavigate('requests')}
           hint={data.oldestRequestAt ? `เก่าสุด ${formatDate(data.oldestRequestAt, true)}` : 'ไม่มีคำขอค้าง'} />
-        {owner && <Stat icon="shield" label="ร่าง Super User ที่ยังไม่ปิด" value={draftTotal} onClick={() => onNavigate('provision')}
-          hint={draftTotal ? Object.entries(data.drafts ?? {}).map(([status, n]) => `${draftLabels[status] ?? status} ${n}`).join(' · ') : 'ไม่มีร่างค้าง'} />}
+        {owner && <Stat icon="shield" label="คำขอสร้างบริษัท/Super User ที่ยังไม่ปิด" value={draftTotal} onClick={() => onNavigate('provision')}
+          hint={draftTotal ? Object.entries(data.drafts ?? {}).map(([status, n]) => `${draftLabels[status] ?? status} ${n}`).join(' · ') : 'ไม่มีคำขอค้าง'} />}
         {owner && data.staff && <Stat icon="users" label="เจ้าหน้าที่ที่ใช้งาน" value={data.staff.active} onClick={() => onNavigate('staff')}
           hint={`ระงับ ${data.staff.disabled} คน · สิทธิ์ช่วยเหลือบริษัท ${data.staff.support} คน`} />}
       </div>
@@ -149,7 +149,7 @@ export function CompanyFacts({ company, refreshKey, onSessionEnd }: { company: C
       <div><dt>คำขอค้าง</dt><dd>{detail ? (detail.requests.length ? detail.requests.map((r) => `${moduleLabels[r.module_code]} (${formatDate(r.requested_at)})`).join(' · ') : 'ไม่มี') : '…'}</dd></div>
       {detail?.drafts && <div><dt>คำขอ Super User</dt><dd>{openDrafts.length
         ? openDrafts.map((d) => `${operationLabels[d.operation] ?? d.operation}: ${draftStatusLabels[d.status] ?? d.status}`).join(' · ')
-        : detail.drafts.length ? `ไม่มีร่างค้าง (ล่าสุด ${operationLabels[detail.drafts[0].operation] ?? ''} ${draftStatusLabels[detail.drafts[0].status] ?? ''})` : 'ไม่มี'}</dd></div>}
+        : detail.drafts.length ? `ไม่มีคำขอค้าง (ล่าสุด ${operationLabels[detail.drafts[0].operation] ?? ''} ${draftStatusLabels[detail.drafts[0].status] ?? ''})` : 'ไม่มี'}</dd></div>}
     </dl>
     {/* CON-SUPPORT แผง "เข้าช่วยเหลือบริษัท" (ui/src/support.tsx) แสดงเฉพาะเจ้าหน้าที่ที่มีสิทธิ์ support/support_approver */}
     <div data-slot="support-access" data-tenant-id={company.id}><SupportAccessPanel tenantId={company.id} onSessionEnd={onSessionEnd} /></div>

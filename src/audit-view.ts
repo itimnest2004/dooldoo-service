@@ -73,7 +73,7 @@ const factRules: [key: string, label: string, format: (value: unknown) => string
   ['earlierAttempt', 'มีรอบก่อนหน้าที่อาจถึง Core', yes],
   ['requestId', 'เลขอ้างอิงคำขอที่ Core', refOf],
   ['request', 'เลขคำขอ', refOf],
-  ['draftId', 'เลขร่าง', refOf],
+  ['draftId', 'เลขคำขอสร้างบริษัท/Super User', refOf],
   ['approvalId', 'เลขการอนุมัติ', refOf],
   ['accessId', 'เลขการเข้าช่วยเหลือ', refOf],
   // SVC-P2 ส่งออกรายงาน

@@ -55,7 +55,7 @@ test('RBAC-404 ข้อ 4 / AC-10: เปลี่ยนเป้าหมา�
   assert.doesNotThrow(() => assertRetargetable(row(), ids.b))
   assert.doesNotThrow(() => assertRetargetable(row({ status: 'approved' }), ids.b), 'อนุมัติแล้วก็เปลี่ยนได้ แต่ได้ร่างใหม่ที่ต้องอนุมัติใหม่')
   assert.doesNotThrow(() => assertRetargetable(row({ operation: 'revoke_super_user', payload: { action: 'revoke', userId: ids.a } }), ids.b))
-  rejects(() => assertRetargetable(row({ operation: 'create_tenant', tenant_id: null, payload: { initialSuperUserId: ids.a } }), ids.b), /เฉพาะร่างแต่งตั้งหรือถอน/)
+  rejects(() => assertRetargetable(row({ operation: 'create_tenant', tenant_id: null, payload: { initialSuperUserId: ids.a } }), ids.b), /เฉพาะคำขอแต่งตั้งหรือถอน/)
   for (const status of ['submitting', 'unconfirmed', 'executed', 'rejected', 'expired', 'failed', 'cancelled'] as const) {
     rejects(() => assertRetargetable(row({ status }), ids.b), /ยังไม่เคยส่ง/)
   }

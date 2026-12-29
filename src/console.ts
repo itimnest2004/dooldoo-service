@@ -103,7 +103,7 @@ export async function overviewPage(ctx: Context) {
     { key: 'admin_requests', count: todo.admin, label: 'คำขอระงับ/เปิดบริษัท ลิงก์ตั้งรหัสผ่าน หรือทะเบียนผู้อนุมัติ รออนุมัติ', href: '#/approvals', show: true }, // SVC-OPS-APPROVER
     { key: 'admin_verifying', count: todo.verifying, label: 'คำขอระงับ/เปิดบริษัทที่กำลังตรวจสอบผลกับ Core', href: '#/approvals', show: true },
     { key: 'support_requests', count: todo.support, label: 'คำขอเข้าช่วยเหลือฉุกเฉินรออนุมัติ', href: '#/support', show: any(staff, 'support', 'support_approver') },
-    { key: 'drafts', count: todo.drafts, label: 'ร่างสร้างบริษัท/เปลี่ยน Super User รอผู้อนุมัติที่ Core', href: '#/approvals', show: owner },
+    { key: 'drafts', count: todo.drafts, label: 'คำขอสร้างบริษัท/เปลี่ยน Super User รอผู้อนุมัติที่ Core', href: '#/approvals', show: owner },
     { key: 'unconfirmed', count: todo.unconfirmed, label: 'คำขอที่ยังไม่ทราบผลจาก Core ต้องตรวจสถานะ', href: '#/approvals', show: owner },
     { key: 'module_requests', count: todo.modules, label: 'บริษัทขอเปิดโมดูล', href: '#/companies', show: true },
     { key: 'password_change', count: todo.password, label: 'เจ้าหน้าที่ต้องตั้งรหัสผ่านใหม่', href: '#/team', show: owner },

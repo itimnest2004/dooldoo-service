@@ -124,10 +124,10 @@ test('FIX2-1224-B B-11: รายละเอียดบันทึกที�
     assert.ok(['create_tenant', 'assign_super_user', 'revoke_super_user'].includes(view.detail.operation as string))
     assert.equal(view.facts[0].label, 'ผล')
     assert.equal(view.facts[0].value, auditCodeText(code))
-    assert.ok(view.facts.some((f) => f.label === 'เลขร่าง' && f.value === ids.key), 'แสดงเลขอ้างอิงแทนรหัสดิบ')
+    assert.ok(view.facts.some((f) => f.label === 'เลขคำขอสร้างบริษัท/Super User' && f.value === ids.key), 'แสดงเลขอ้างอิงแทนรหัสดิบ')
     assert.deepEqual(Object.keys(view.detail), ['operation'], 'ส่งเฉพาะคีย์ที่หน้าจอใช้สรุป')
   }
-  assert.match(auditCodeText('STALE_RBAC_REVISION'), /สร้างร่างใหม่/)
+  assert.match(auditCodeText('STALE_RBAC_REVISION'), /สร้างคำขอใหม่/)
   assert.equal(auditCodeText('SOMETHING_NEW_FROM_CORE'), 'ไม่สำเร็จ')
   // คีย์ที่หน้าจอสรุปใช้ยังอยู่ ค่าที่ไม่ใช่รูปแบบที่รู้จักไม่แสดง
   const console = auditView({ detail: { username: 'staff-a', after: ['support'], requestId: 'req-1', scope: 'edit', minutes: 30, token: 'x'.repeat(64) } })
