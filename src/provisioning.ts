@@ -749,9 +749,13 @@ export function classify(result: CoreResult, hadSent: boolean): Outcome {
   return { status: 'failed', ok: false, sent: true, code: code || `HTTP_${status}`, message: definitive[code] ?? (message || 'Core ปฏิเสธคำขอ') }
 }
 
+export const DATABASE_NAME = /^tenant[0-9]{6}$/
+
 function resultFields(body: Record<string, unknown>) {
   const allowed = ['tenantId', 'tenantCode', 'companyId', 'initialSuperUserId', 'userId', 'action', 'rbacMode', 'rbacRevision']
   const fields = Object.fromEntries(allowed.filter((key) => body[key] !== undefined && typeof body[key] !== 'object').map((key) => [key, body[key]]))
+  // ฐานข้อมูลของบริษัท (tenant + เลขเดียวกับรหัสบริษัท) รับเฉพาะรูปแบบนี้
+  if (typeof body.databaseName === 'string' && DATABASE_NAME.test(body.databaseName)) fields.databaseName = body.databaseName
   // SVC-OPS-1229 แพ็ก 1 เก็บได้เฉพาะชื่อผู้ใช้ที่เชิญและวันหมดอายุลิงก์ (ไม่เก็บรหัส/ลิงก์เชิญ)
   const first = record_(body.firstSuperUser)
   if (typeof first.username === 'string') Object.assign(fields, { firstSuperUserUsername: safeText(first.username, 40), invitationExpiresAt: safeText(first.invitationExpiresAt, 40) || null })

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { createRoot } from 'react-dom/client'
 import type { Staff } from '../../src/auth.ts'
 import type { Company } from '../../src/entitlements.ts'
-import { Alert, ApiError, Brand, BrandLockup, EmptyState, Icon, Skeleton, api, formValues, type icons } from './common.tsx'
+import { Alert, ApiError, EmptyState, Icon, Skeleton, api, formValues } from './common.tsx'
 import { ProvisionPanel } from './provisioning.tsx'
 import { SupportPage } from './support.tsx'
 import { AuditPanel, ForcePasswordChange, PasswordDialog, StaffPanel } from './admin.tsx'
@@ -14,7 +14,8 @@ import { ErrorsPage, canReadErrors } from './ops.tsx' // SVC-OPS-1229 แพ็�
 import { BillingPage, canReadBilling } from './billing.tsx' // SVC-OPS-1229 แพ็ก 5
 import { NoticePage, canReadNotice } from './notice.tsx' // SVC-OPS-1229 แพ็ก 5
 import { ExitDuePage, canReadExit } from './exit.tsx'
-import { ApproversPage, canReadApprovers } from './approvers.tsx' // SVC-OPS-APPROVER // SVC-OPS-1229 แพ็ก 6
+import { ApproversPage, canReadApprovers } from './approvers.tsx' // SVC-OPS-APPROVER
+import { Gate, Sidebar, type NavGroup } from './shell.tsx'
 import './style.css'
 
 type Session = { staff: null, setup: boolean } | { staff: Staff, csrf: string }
@@ -60,9 +61,7 @@ function App() {
     return <Console staff={session.staff} csrf={session.csrf} onSessionEnd={() => setSession({ staff: null, setup: false })} />
   }
 
-  return <main className="gate">
-    <section className="gate-card">
-      <Brand />
+  return <Gate>
       {session ? <>
         <h1>{session.setup ? 'ตั้งค่าบัญชีเจ้าของ' : 'เข้าสู่ระบบเจ้าหน้าที่'}</h1>
         <p className="lead">{session.setup ? 'สร้างบัญชีเจ้าของคนแรกของคอนโซล ต้องใช้โทเคนตั้งค่าจากผู้ดูแลระบบ' : 'คอนโซลสำหรับเจ้าหน้าที่ผู้ให้บริการ Dooldoo'}</p>
@@ -77,8 +76,7 @@ function App() {
         <Alert tone="error">{error}</Alert>
         <button className="btn block" onClick={() => void reloadSession().then(() => setError('')).catch(() => setError('เชื่อมต่อคอนโซลไม่ได้'))}>โหลดใหม่</button>
       </> : <Skeleton rows={3} />}
-    </section>
-  </main>
+  </Gate>
 }
 
 type Route = { page: string, id: string, tab: string, params: URLSearchParams }
@@ -99,9 +97,7 @@ function useRoute() {
   return route
 }
 
-type NavItem = { id: string, label: string, icon: keyof typeof icons, count?: number }
-
-// SVC-REDESIGN เปลือกคอนโซลใหม่: แถบข้างจัดกลุ่ม งานประจำ / ลูกค้า / ระบบและทีม · เส้นทางแบบ hash (#/companies/<id>/<แท็บ>)
+// เปลือกคอนโซล สีและฟอนต์ชุดเดียวกับ Dooldoo หลัก (shell.tsx): แถบข้างจัดกลุ่ม งานประจำ / ลูกค้า / ระบบและทีม · เส้นทางแบบ hash (#/companies/<id>/<แท็บ>)
 function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, onSessionEnd: () => void }) {
   const route = useRoute()
   const [badges, setBadges] = useState<{ approvals: number, support: number }>({ approvals: 0, support: 0 })
@@ -150,7 +146,7 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
     }
   }
 
-  const groups: { label: string, items: NavItem[] }[] = [
+  const groups: NavGroup[] = [
     { label: 'งานประจำ', items: [
       { id: 'overview', label: 'ภาพรวม', icon: 'home' },
       { id: 'approvals', label: 'รออนุมัติ', icon: 'inbox', count: badges.approvals },
@@ -180,28 +176,7 @@ function Console({ staff, csrf, onSessionEnd }: { staff: Staff, csrf: string, on
 
   return <div className="app">
     <a className="skip" href="#content" onClick={(event) => { event.preventDefault(); content.current?.focus() }}>ข้ามไปยังเนื้อหา</a>
-    <aside className="sidebar">
-      <a className="sidebar-brand" href="#/overview" aria-label="Dooldoo Service หน้าภาพรวม"><BrandLockup height={26} /></a>
-      <nav aria-label="เมนูหลัก" className="side-nav">
-        {groups.filter((g) => g.items.length).map((group) => <div key={group.label} className="side-group">
-          <h2 className="side-label">{group.label}</h2>
-          <ul>{group.items.map((item) => <li key={item.id}>
-            <a href={`#/${item.id}`} className="side-item" aria-current={route.page === item.id ? 'page' : undefined}>
-              <Icon name={item.icon} /><span>{item.label}</span>
-              {!!item.count && <span className="side-count" aria-label={`${item.count} รายการ`}>{item.count}</span>}
-            </a>
-          </li>)}</ul>
-        </div>)}
-      </nav>
-      <div className="side-account">
-        <span className="avatar" aria-hidden="true">{staff.display_name.trim().slice(0, 1) || '?'}</span>
-        <span className="side-who"><strong>{staff.display_name}</strong><small>{owner ? 'เจ้าของ' : 'เจ้าหน้าที่'}{staff.permissions?.length ? ` · ${staff.permissions.length} สิทธิ์เพิ่ม` : ''}</small></span>
-        <div className="side-account-actions">
-          <button type="button" className="side-btn" onClick={() => setPasswordOpen(true)}><Icon name="key" size={16} />เปลี่ยนรหัสผ่าน</button>
-          <button type="button" className="side-btn" onClick={() => void logout()}><Icon name="logout" size={16} />ออกจากระบบ</button>
-        </div>
-      </div>
-    </aside>
+    <Sidebar groups={groups} page={page} staff={staff} onPassword={() => setPasswordOpen(true)} onLogout={() => void logout()} />
     <main className="main" id="content" tabIndex={-1} ref={content}>
       <div className="main-inner">
         {notice && <div className="notice"><Alert tone="success" onClose={() => setNotice('')}>{notice}</Alert></div>}

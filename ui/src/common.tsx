@@ -79,6 +79,7 @@ export const icons = {
   list: <path d="M8 6.5h12M8 12h12M8 17.5h12M4 6.5h.01M4 12h.01M4 17.5h.01" />,
   lifebuoy: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="3.8" /><path d="m5.6 5.6 3.7 3.7M14.7 14.7l3.7 3.7M18.4 5.6l-3.7 3.7M9.3 14.7l-3.7 3.7" /></>,
   // SVC-REDESIGN
+  menu: <path d="M4 6.5h16M4 12h16M4 17.5h16" />,
   arrow: <path d="M5 12h14m-5-5 5 5-5 5" />,
   back: <path d="M19 12H5m5-5-5 5 5 5" />,
   ban: <><circle cx="12" cy="12" r="9" /><path d="m5.7 5.7 12.6 12.6" /></>,

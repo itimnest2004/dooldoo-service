@@ -187,7 +187,7 @@ export function OverviewPage({ ctx }: { ctx: ConsoleCtx }) {
             : <ul className="todo">{data.todo.map((item) => <li key={item.key} data-level={item.level}><a href={item.href}>
               <span className="todo-icon"><Icon name={todoIcons[item.key] ?? opsTodoIcons[item.key] ?? billingTodoIcons[item.key] ?? exitTodoIcons[item.key] ?? 'inbox'} size={18} /></span>{/* exitTodoIcons: SVC-OPS-1229 แพ็ก 6 */}
               <span className="todo-label">{item.label}</span>
-              <span className="count alert">{item.count}</span>
+              <span className="count hot">{item.count}</span>
               <Icon name="arrow" size={16} />
             </a></li>)}</ul>}
         </section>
@@ -318,6 +318,7 @@ type Usage = {
   lastDocumentAt: string | null, documentsByMonth: { month: string, count: number }[] | null,
   suspension: { reason: string, suspendedAt: string | null, requestedBy: string | null, approvedBy: string | null } | null,
   closure?: Closure | null, // SVC-OPS-1229 แพ็ก 6
+  databaseName?: string | null,
 }
 type CompanyPageData = {
   company: { id: string, tenant_code: string, tenant_name: string, created_at: string | null }
@@ -437,6 +438,7 @@ function CompanyInfo({ ctx, data }: { ctx: ConsoleCtx, data: CompanyPageData }) 
     <dl className="facts">
       <div><dt>ชื่อบริษัท</dt><dd>{data.company.tenant_name}</dd></div>
       <div><dt>รหัสบริษัท</dt><dd className="code">{data.company.tenant_code}</dd></div>
+      <div><dt>ฐานข้อมูล</dt><dd className="code">{data.usage?.databaseName ?? '–'}</dd></div>
       <div><dt>สถานะ</dt><dd><StatusChip status={data.status} />{data.usage?.suspension && <span className="meta"> · {data.usage.suspension.reason}</span>}</dd></div>
       <div><dt>สร้างเมื่อ</dt><dd>{formatDate(data.company.created_at, true)}</dd></div>
       <div><dt>Super User</dt><dd>

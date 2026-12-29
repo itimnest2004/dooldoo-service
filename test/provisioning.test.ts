@@ -295,6 +295,7 @@ test('Phase 2: จัดการบริษัทและ Super User ผ่�
     assert.deepEqual([...keys], [draft.idempotencyKey])
     assert.equal(typeof retry.draft.tenantId, 'string')
     assert.ok(retry.draft.result.tenantCode)
+    assert.equal(retry.draft.result.databaseName, `tenant${retry.draft.result.tenantCode.slice(1)}`)
     const bodyOnWire = stub.seen.filter((r) => r.path.endsWith('/tenant-provisions')).at(-1)!.body as Json
     assert.equal(bodyOnWire.vatRate, '7.00')
     assert.equal(bodyOnWire.taxId, '0105500000000')

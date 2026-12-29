@@ -4,7 +4,8 @@ import type { Company } from '../../src/entitlements.ts'
 // MOD-HR-1224 หน้าจอแสดงตามโมดูลเสริม: HR (รวมเงินเดือน) และขนส่ง
 import { addons as moduleLabels, modules as codeLabels, type AddonCode as ModuleCode } from '../../src/modules.ts'
 import { actionLabels } from '../../src/audit-labels.ts'
-import { Alert, ApiError, Brand, Chip, EmptyState, Icon, Skeleton, api, downloadFile, formValues, useRestoreFocus, type icons } from './common.tsx'
+import { Alert, ApiError, Chip, EmptyState, Icon, Skeleton, api, downloadFile, formValues, useRestoreFocus, type icons } from './common.tsx'
+import { Gate } from './shell.tsx'
 import { SupportAccessPanel } from './support.tsx'
 
 // CON-ADMIN (CON-1223) หน้าจอดูแลลูกค้าของผู้ให้บริการ: หน้าแรกสรุป ข้อมูลบริษัท บันทึก audit จัดการเจ้าหน้าที่ และเปลี่ยนรหัสผ่าน
@@ -550,9 +551,7 @@ export function PasswordDialog({ csrf, onClose, onSessionEnd }: { csrf: string, 
 export function ForcePasswordChange({ staff, csrf, onDone, onLogout }: { staff: Staff, csrf: string, onDone: () => void, onLogout: () => void }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  return <main className="gate">
-    <section className="gate-card">
-      <Brand />
+  return <Gate>
       <h1>ตั้งรหัสผ่านใหม่</h1>
       <p className="lead">{staff.display_name} · เจ้าของคอนโซลรีเซ็ตรหัสผ่านของคุณ กรุณาตั้งรหัสใหม่ก่อนใช้งาน (ใช้รหัสชั่วคราวเป็นรหัสผ่านปัจจุบัน)</p>
       <form onSubmit={(event) => {
@@ -568,6 +567,5 @@ export function ForcePasswordChange({ staff, csrf, onDone, onLogout }: { staff: 
         <button className="btn primary block" disabled={busy}>{busy ? 'กำลังบันทึก…' : 'ตั้งรหัสผ่านใหม่'}</button>
       </form>
       <button className="btn ghost block" disabled={busy} onClick={() => void api('/logout', {}, csrf).finally(onLogout)}><Icon name="logout" size={17} />ออกจากระบบ</button>
-    </section>
-  </main>
+  </Gate>
 }

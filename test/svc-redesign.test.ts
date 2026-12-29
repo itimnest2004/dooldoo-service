@@ -76,7 +76,7 @@ async function startAdminStub(tls: { key: string, cert: string, ca: string }, st
         const tenant = tenants.get(usage[1])
         if (!tenant) return reply(res, 404, { error: 'ไม่พบบริษัท', code: 'NOT_FOUND' })
         return reply(res, 200, {
-          members: { active: 3, suspended: 1, removed: 0 }, lastActivityAt: new Date().toISOString(), openSessions: 2, lastDocumentAt: null,
+          databaseName: tenant === tenants.values().next().value ? 'tenant900001' : 'public; drop', members: { active: 3, suspended: 1, removed: 0 }, lastActivityAt: new Date().toISOString(), openSessions: 2, lastDocumentAt: null,
           documentsByMonth: [{ month: '2026-12', count: 4 }, { month: 'evil', count: 'x' }], suspension: tenant.suspension, ...leak,
         })
       }
@@ -300,6 +300,8 @@ test('SVC-REDESIGN คอนโซลผู้ให้บริการให�
     await call('/console/companies?q=' + encodeURIComponent('a\u0001'), 400, undefined, plain)
     const usage = await call(`/console/companies/${tenantA}/usage`, 200, undefined, plain)
     assert.deepEqual(usage.payload.documentsByMonth, [{ month: '2026-12', count: 4 }, { month: '', count: 0 }])
+    assert.equal(usage.payload.databaseName, 'tenant900001', 'ชื่อฐานข้อมูลของบริษัทจาก Core')
+    assert.equal((await call(`/console/companies/${tenantB}/usage`, 200, undefined, plain)).payload.databaseName, null, 'ชื่อที่ผิดรูปแบบถูกทิ้ง')
     const page = await call(`/console/companies/${tenantA}`, 200, undefined, plain)
     assert.equal(page.payload.status, 'active')
     assert.deepEqual(page.payload.can, { requestSuspension: false, approveSuspension: false, support: false, provision: false, readUsers: false })

@@ -4,7 +4,7 @@ import { safeCode, safeRequestId, type CoreResult } from './core-client.ts'
 import { HttpError, uuid } from './input.ts'
 import { companyDetail, searchAudit } from './admin.ts'
 import { addonCodes, addonSql, moduleCodes } from './modules.ts'
-import type { Context } from './provisioning.ts'
+import { DATABASE_NAME, type Context } from './provisioning.ts'
 import { client, safeText, supportLimits, viaCore } from './support.ts'
 import { approverLinked, linkedMessage } from './linked.ts'
 import { afterLegacyDrain, legacyDrainedAt } from './legacy-drain.ts'
@@ -166,6 +166,7 @@ export async function companies(ctx: Context, params: URLSearchParams) {
 
 function usageView(body: Record<string, any>) {
   return {
+    databaseName: typeof body.databaseName === 'string' && DATABASE_NAME.test(body.databaseName) ? body.databaseName : null,
     members: { active: num(body.members?.active), suspended: num(body.members?.suspended), removed: num(body.members?.removed) },
     lastActivityAt: when(body.lastActivityAt), openSessions: num(body.openSessions), lastDocumentAt: when(body.lastDocumentAt),
     documentsByMonth: Array.isArray(body.documentsByMonth)

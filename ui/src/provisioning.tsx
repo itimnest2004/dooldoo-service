@@ -557,7 +557,7 @@ export function ProvisionPanel({ csrf, onSessionEnd }: { csrf: string, onSession
         {links?.supersedes && ['drafted', 'approved'].includes(draft.status) && <div className="callout"><Icon name="info" /><span>ร่างนี้สร้างแทนร่าง #{shortId(links.supersedes)} หลังเปลี่ยนผู้ใช้เป้าหมาย ต้องได้รับอนุมัติใหม่ที่ Core</span></div>}
         {draft.status === 'unconfirmed' && <div className="callout warn"><Icon name="alert" /><span>ผลจาก Core ยังไม่ชัดเจน (อาจ commit แล้ว) ให้ลองส่งซ้ำด้วยคีย์เดิม Core จะคืนผลเดิมโดยไม่ทำซ้ำ</span></div>}
         {draft.status === 'executed' && draft.result && <div className="callout ok"><Icon name="check" /><span>
-          Core ดำเนินการแล้ว{typeof draft.result.tenantCode === 'string' ? ` · รหัสบริษัท ${draft.result.tenantCode}` : ''}{typeof draft.result.rbacRevision === 'number' ? ` · รุ่นข้อมูลสิทธิ์ ${draft.result.rbacRevision}` : ''}</span></div>}
+          Core ดำเนินการแล้ว{typeof draft.result.tenantCode === 'string' ? ` · รหัสบริษัท ${draft.result.tenantCode}` : ''}{typeof draft.result.databaseName === 'string' ? ` · สร้างฐานข้อมูล ${draft.result.databaseName} แล้ว` : ''}{typeof draft.result.rbacRevision === 'number' ? ` · รุ่นข้อมูลสิทธิ์ ${draft.result.rbacRevision}` : ''}</span></div>}
         <Facts items={[
           ['ผู้ขอ', draft.requestedByName],
           ...(draft.operation !== 'create_tenant' && links?.target && links.target.userId === draft.summary.userId ? [['ผู้ใช้เป้าหมาย',
@@ -681,7 +681,8 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
       </div>
 
       {dialog.kind === 'create' && <>
-        <div className="callout"><Icon name="info" /><span>บริษัทใหม่ไม่มีสิทธิ์โมดูลเสริมตั้งต้น ต้องมีผู้อนุมัติคนที่สองอนุมัติในหน้าอนุมัติของ Core ก่อนจึงสร้างได้</span></div>
+        <div className="callout"><Icon name="info" /><span>บริษัทใหม่ไม่มีสิทธิ์โมดูลเสริมตั้งต้น ต้องมีผู้อนุมัติคนที่สองอนุมัติในหน้าอนุมัติของ Core ก่อนจึงสร้างได้
+          <p>ระบบสร้างฐานข้อมูลของบริษัทให้พร้อมกัน ชื่อ <span className="code">tenant</span> ตามด้วยเลขเดียวกับรหัสบริษัท เช่น <span className="code">C000012</span> ได้ <span className="code">tenant000012</span></p></span></div>
         <label><span>ชื่อบริษัท <span className="req">(จำเป็น)</span></span><input name="companyName" required maxLength={200} /></label>
         <div className="field-row">
           <label>เลขประจำตัวผู้เสียภาษี<input name="taxId" inputMode="numeric" pattern="\d{13}" maxLength={13} title="ตัวเลข 13 หลัก" /><span className="hint">ไม่บังคับ · 13 หลัก</span></label>
@@ -693,7 +694,7 @@ function ProvisionDialog({ dialog, busy, error, onClose, onCreate, onSubmit, onC
           <label className="check"><input type="radio" name="recipientKind" checked={!invite} onChange={() => setInvite(false)} /><span>ลูกค้ามีบัญชี Core อยู่แล้ว</span></label>
         </fieldset>
         {invite ? <>
-          <div className="field-row">
+          <div className="field-row even">
             <label><span>ชื่อผู้ใช้ของลูกค้า <span className="req">(จำเป็น)</span></span><input name="firstSuperUserUsername" required maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9._\/\-]{0,31}" autoComplete="off" spellCheck={false} title="ตัวอักษรอังกฤษหรือตัวเลข ยาวไม่เกิน 32 ตัว" />
               <span className="hint">ชื่อที่ยังไม่มีใครใช้ ลูกค้าต้องพิมพ์ชื่อนี้ตอนเปิดลิงก์</span></label>
             <label><span>ชื่อที่แสดงของลูกค้า <span className="req">(จำเป็น)</span></span><input name="firstSuperUserDisplayName" required maxLength={200} /></label>

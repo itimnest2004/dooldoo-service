@@ -169,12 +169,12 @@ export async function startCoreStub(tls: { key: string, cert: string, ca: string
       const tenant = addTenant(String(body.companyName), 'rbac', 0)
       tenant.rbacRevision = 1
       status = 201
-      result = { tenantId: tenant.tenantId, tenantCode: tenant.tenantCode, companyId: randomUUID(), initialSuperUserId: null, rbacRevision: 1, firstSuperUser: invitation(first.username) }
+      result = { tenantId: tenant.tenantId, tenantCode: tenant.tenantCode, databaseName: `tenant${tenant.tenantCode.slice(1)}`, companyId: randomUUID(), initialSuperUserId: null, rbacRevision: 1, firstSuperUser: invitation(first.username) }
     } else if (create) {
       const tenant = addTenant(String(body.companyName), 'rbac', 1)
       tenant.rbacRevision = 1
       status = 201
-      result = { tenantId: tenant.tenantId, tenantCode: tenant.tenantCode, companyId: randomUUID(), initialSuperUserId: body.initialSuperUserId, rbacRevision: 1 }
+      result = { tenantId: tenant.tenantId, tenantCode: tenant.tenantCode, databaseName: `tenant${tenant.tenantCode.slice(1)}`, companyId: randomUUID(), initialSuperUserId: body.initialSuperUserId, rbacRevision: 1 }
     } else if (reissue) {
       const tenant = tenants.get(reissue[1])
       if (!tenant) return fail(res, 404, 'NOT_FOUND', 'ไม่พบบริษัท')
